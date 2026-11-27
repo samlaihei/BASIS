@@ -425,9 +425,9 @@ def DFT(data, uv, xfov=225, yfov=225):
     lm = torch.stack([l.reshape(-1), m.reshape(-1)], dim=0)
 
     imgvect = data_t.reshape((data_t.shape[0], -1))
-    x = -2 * torch.pi * (uv_t @ lm).unsqueeze(0)
-    visr = torch.sum(imgvect[:, None, :] * torch.cos(x), dim=-1)
-    visi = torch.sum(imgvect[:, None, :] * torch.sin(x), dim=-1)
+    phase = -2 * torch.pi * (uv_t @ lm)
+    visr = imgvect @ torch.cos(phase).T
+    visi = imgvect @ torch.sin(phase).T
 
     vis = torch.complex(visr, visi).reshape(out_shape)
     if input_ndim == 2:

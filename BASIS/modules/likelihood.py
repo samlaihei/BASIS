@@ -1,5 +1,7 @@
 from BASIS.models import base
-from BASIS.modules import utils
+from BASIS.modules import utils, vis
+
+from collections.abc import Mapping
 
 import bilby
 import numpy as np
@@ -215,14 +217,15 @@ class ModelLikelihood(bilby.Likelihood):
     def advariants_to_ci_torch(self, advariants, times):
         """Normalise advariants to closure invariants with torch operations."""
         advariants_t = utils.to_torch(advariants, complex_ok=True)
-        times_t = utils.to_torch(times, like=advariants_t.real)
-
-        values = torch.cat([advariants_t.real, advariants_t.imag], dim=0)
-        _, groups = torch.unique(times_t, return_inverse=True)
+        times_t = torch.as_tensor(times, device=advariants_t.device)
+        values = torch.cat([advariants_t.real, advariants_t.imag], dim=-1)
+        unique_times, groups = torch.unique(times_t, return_inverse=True)
         groups = torch.cat([groups, groups])
-        sums = torch.zeros_like(times_t).scatter_add(0, groups, torch.abs(values)**self.normpower)
+        indices = groups.expand_as(values)
+        sums = values.new_zeros((*values.shape[:-1], unique_times.numel()))
+        sums.scatter_add_(-1, indices, torch.abs(values)**self.normpower)
         norms = sums.pow(1.0 / self.normpower)
-        return values / norms[groups]
+        return values / norms[..., groups]
 
 
     def get_model(self, parameters):
@@ -302,18 +305,19 @@ class ModelLikelihood(bilby.Likelihood):
             lnlike += add_lnlike
         return lnlike
 
-    def sample_data(self, parameters=None, dtype='vis', ttype='analytical', min_sep_time=0,
-                    avg_time=None, scan_avg=None, uvdist_sections=None):
-        """Sample the model data for the given parameters and data type.
+    def sample_data(self, parameters=None, dtype='vis', ttype=None, min_sep_time=0,
+                    avg_time=None, scan_avg=None, uvdist_sections=None, *, image=None, fov=None):
+        """Sample one data term from model parameters or a raster image.
         
         Parameters
         ----------
         parameters : dict
-            The model parameters.
+            The model parameters. Supply either parameters or image for a prediction.
         dtype : str, optional
             The data type to sample ('vis', 'visamp', 'bispec', 'cphase', 'camp', 'logcamp', 'ci'). Default is 'vis'.
         ttype : str, optional
-            The type of sampling ('analytical' or 'dft'). Default is 'analytical'.
+            Visibility sampling method. Defaults to 'analytical' for parameters
+            and 'dft' for images.
         min_sep_time : float, optional
             The minimum separation time in seconds between repeated triangles or quadrangles (default is 0).
         avg_time : float, optional
@@ -326,6 +330,10 @@ class ModelLikelihood(bilby.Likelihood):
             Whether to perform scan averaging. Default is self.scan_avg.
         uvdist_sections : list of float, optional
             The sections of the uvdist to consider. Default is self.uvdist_sections.
+        image : array-like, optional
+            A real image of shape (self.imgdim, self.imgdim) in Jy per pixel.
+        fov : float, optional
+            Image field of view in microarcseconds. Defaults to self.fov.
 
         Returns
         -------
@@ -336,8 +344,18 @@ class ModelLikelihood(bilby.Likelihood):
         model_data : np.ndarray
             The model data.
         """
-        if parameters is not None:
-            model = self.get_model(parameters)
+        if image is not None:
+            if parameters is not None:
+                raise ValueError("Supply either parameters or image.")
+            observed, sigma, predicted = self.sample_data_batch(
+                images=[image], dtypes=dtype, ttype=ttype, fov=fov,
+                min_sep_time=min_sep_time, avg_time=avg_time, scan_avg=scan_avg,
+                uvdist_sections=uvdist_sections)
+            return observed[dtype], sigma[dtype], predicted[dtype][0]
+        if fov is not None:
+            raise ValueError("fov is only available with image.")
+        if ttype is None:
+            ttype = 'analytical'
         if avg_time is None:
             avg_time = self.avg_time
         if scan_avg is None:
@@ -356,8 +374,6 @@ class ModelLikelihood(bilby.Likelihood):
             self.clear_cached_data()
             self._sample_config = config
 
-        data = None
-        
         if dtype in ('vis', 'visamp'):
             if dtype not in self.cached_data:
                 obsdata = self._reorder_obsdata_ndarray(self.obs)
@@ -365,13 +381,6 @@ class ModelLikelihood(bilby.Likelihood):
                 values = obsdata['vis'] if dtype == 'vis' else np.abs(obsdata['vis'])
                 self._cache_observed_data(dtype, values, obsdata['sigma'], obsdata,
                                           uvdist_sections)
-
-            if parameters is not None:
-                data = model.sample_vis(self.uv[dtype], ttype=ttype)
-                if dtype == 'visamp':
-                    data = torch.abs(data) if utils.is_torch(data) else np.abs(data)
-                mask = self.filter_by_uvdist_ranges(self.uv[dtype], uvdist_sections)
-                data = data[mask]
 
         elif dtype in ('bispec', 'cphase'):
             if dtype not in self.cached_data:
@@ -386,14 +395,6 @@ class ModelLikelihood(bilby.Likelihood):
                 self._cache_observed_data(dtype, values, sigma, self.bispec,
                                           uvdist_sections, n_baselines=3)
 
-            if parameters is not None:
-                vis1, vis2, vis3 = self._sample_vis_batched(model, self.uv[dtype], ttype=ttype)
-                data = vis1 * vis2 * vis3
-                if dtype == 'cphase':
-                    data = torch.angle(data) if utils.is_torch(data) else np.angle(data)
-                mask = self.filter_by_uvdist_ranges(self.uv[dtype], uvdist_sections)
-                data = data[mask]
-
         elif dtype in ('camp', 'logcamp'):
             if dtype not in self.cached_data:
                 if not hasattr(self, '_camp_metadata'):
@@ -407,21 +408,6 @@ class ModelLikelihood(bilby.Likelihood):
                     values = np.log(values)
                 self._cache_observed_data(dtype, values, sigma, self.camp,
                                           uvdist_sections, n_baselines=4)
-
-            if parameters is not None:
-                vis = self._sample_vis_batched(model, self.uv[dtype], ttype=ttype)
-                if any(utils.is_torch(v) for v in vis):
-                    amplitudes = [torch.abs(v) for v in vis]
-                    data = amplitudes[0] * amplitudes[1] / (amplitudes[2] * amplitudes[3])
-                    if dtype == 'logcamp':
-                        data = torch.log(data)
-                else:
-                    amplitudes = [np.abs(v) for v in vis]
-                    data = amplitudes[0] * amplitudes[1] / (amplitudes[2] * amplitudes[3])
-                    if dtype == 'logcamp':
-                        data = np.log(data)
-                mask = self.filter_by_uvdist_ranges(self.uv[dtype], uvdist_sections)
-                data = data[mask]
 
         elif dtype == 'ci':
             if dtype not in self.cached_data:
@@ -449,29 +435,162 @@ class ModelLikelihood(bilby.Likelihood):
                                            [metadata['u2'], metadata['v2']],
                                            [metadata['u3'], metadata['v3']]])
 
-            if parameters is not None:
-                metadata = self._ci_raw_metadata
-                n = len(metadata)
-                vis1, vis2, vis3 = self._sample_vis_batched(model, self._ci_raw_uv, ttype=ttype)
-                if any(utils.is_torch(v) for v in [vis1, vis2, vis3]):
-                    advariants = vis1 * torch.conj(vis2).pow(-1) * vis3
-                    data = self.advariants_to_ci_torch(advariants, metadata['time'])
-                else:
-                    advariants = vis1 * np.conj(vis2)**(-1) * vis3
-                    data = self.advariants_to_ci(advariants, metadata['time'])[0]
-                if self._ci_average is not None:
-                    average = self._ci_average
-                    if utils.is_torch(data):
-                        average = utils.to_torch(average, like=data)
-                        data = torch.cat([average @ data[:n], average @ data[n:]])
-                    else:
-                        data = np.concatenate([average @ data[:n], average @ data[n:]])
-                mask = self.filter_by_uvdist_ranges(self.uv[dtype], uvdist_sections)
-                data = data[np.concatenate([mask, mask])]
-
         if self.use_cov and 'cov_'+dtype not in self.cached_noise:
             self._cache_observable_covariance(dtype, min_sep_time, uvdist_sections)
+        data = None
+        if parameters is not None:
+            model = self.get_model(parameters)
+            uv = self._ci_raw_uv if dtype == 'ci' else self.uv[dtype]
+            sampled = ([model.sample_vis(uv, ttype=ttype)] if uv.ndim == 2
+                       else self._sample_vis_batched(model, uv, ttype=ttype))
+            data = self._sampled_data_term(dtype, sampled, uvdist_sections)
         return self.cached_data[dtype], self.cached_noise['sigma_'+dtype], data
+
+    def _sampled_data_term(self, dtype, sampled, uvdist_sections):
+        """Convert baseline visibilities to a term along the final axis."""
+        backend = torch if utils.is_torch(sampled[0]) else np
+        if dtype == 'vis':
+            data = sampled[0]
+        elif dtype == 'visamp':
+            data = backend.abs(sampled[0])
+        elif dtype in ('bispec', 'cphase'):
+            first, second, third = sampled
+            data = first * second * third
+            if dtype == 'cphase':
+                data = backend.angle(data)
+        elif dtype in ('camp', 'logcamp'):
+            first, second, third, fourth = map(backend.abs, sampled)
+            data = first * second / (third * fourth)
+            if dtype == 'logcamp':
+                data = backend.log(data)
+        else:
+            first, second, third = sampled
+            advariants = first * (second.conj() ** -1) * third
+            times = self._ci_raw_metadata['time']
+            if backend is torch:
+                data = self.advariants_to_ci_torch(advariants, times)
+            else:
+                data = self.advariants_to_ci(advariants, times)[0]
+            if self._ci_average is not None:
+                average = self._ci_average.T
+                if backend is torch:
+                    average = utils.to_torch(average, like=data)
+                n = len(times)
+                parts = [data[..., :n] @ average, data[..., n:] @ average]
+                data = backend.concatenate(parts, axis=-1)
+        mask = self.filter_by_uvdist_ranges(self.uv[dtype], uvdist_sections)
+        if dtype == 'ci':
+            mask = np.tile(mask, 2)
+        if backend is torch:
+            mask = torch.as_tensor(mask, device=data.device)
+        return data[..., mask]
+
+    def sample_data_batch(self, parameters=None, images=None, dtypes=None, ttype=None,
+                          fov=None, min_sep_time=0, avg_time=None, scan_avg=None,
+                          uvdist_sections=None):
+        """Sample selected data terms for a list of parameter mappings or images.
+
+        Supply exactly one of `parameters` (one mapping per model) or `images`
+        (an array or sequence with shape `(batch, self.imgdim, self.imgdim)`).
+        Image values are in Jy per pixel, with the same orientation as
+        `BaseModel.sky_map()`. Image sampling uses the DFT and a common field of
+        view in microarcseconds, defaulting to `self.fov`.
+
+        `dtypes` is a term name or iterable of names. It defaults to the terms
+        in `self.dterms`. Parameter sampling defaults to the analytical model.
+        Use `ttype='dft'` to render the models and Fourier-transform them as a
+        batch. Analytical components are evaluated per parameter set on the
+        shared UV coordinates, then the data terms are formed in batch.
+
+        Returns `(observed, sigma, predicted)`, three dictionaries keyed by term.
+        The predictions are tensors of shape `(batch, n_features)` in input
+        order. CI features pack real values followed by imaginary values.
+        Averaging, time separation and UV cuts match `sample_data`.
+        """
+        if (parameters is None) == (images is None):
+            raise ValueError("Supply exactly one of parameters or images.")
+        if dtypes is None:
+            dtypes = self.dterms
+        dtypes = tuple(dict.fromkeys([dtypes] if isinstance(dtypes, str) else dtypes))
+        supported = ('vis', 'visamp', 'bispec', 'cphase', 'camp', 'logcamp', 'ci')
+        if not dtypes or any(dtype not in supported for dtype in dtypes):
+            raise ValueError(f"Select at least one data term from {supported}.")
+
+        if ttype is None:
+            ttype = 'analytical' if images is None else 'dft'
+        if ttype.lower() not in ('analytical', 'analytic', 'direct', 'dft'):
+            raise ValueError("ttype must be 'analytical' or 'dft'.")
+        use_dft = ttype.lower() in ('direct', 'dft')
+        if images is not None:
+            if not use_dft:
+                raise ValueError("Image sampling requires ttype='dft'.")
+            fov = float(self.fov if fov is None else fov)
+            if not np.isfinite(fov) or fov <= 0:
+                raise ValueError("fov must be positive and finite.")
+            if isinstance(images, (list, tuple)) and any(torch.is_tensor(image) for image in images):
+                images = torch.stack([torch.as_tensor(image) for image in images])
+            else:
+                images = torch.as_tensor(np.asarray(images) if not torch.is_tensor(images) else images)
+            if (images.ndim != 3 or images.shape[0] == 0
+                    or images.shape[1:] != (self.imgdim, self.imgdim) or images.is_complex()):
+                raise ValueError(f"images must be real with shape (batch, {self.imgdim}, {self.imgdim}).")
+        else:
+            if fov is not None:
+                raise ValueError("fov is only available with images.")
+            if not hasattr(self, 'model'):
+                raise ValueError("Parameter sampling requires model_names.")
+            parameters = tuple(parameters)
+            if not parameters or any(not isinstance(row, Mapping) for row in parameters):
+                raise ValueError("parameters must be a nonempty sequence of parameter mappings.")
+
+        observed, sigma, tracks = {}, {}, {}
+        for dtype in dtypes:
+            observed[dtype], sigma[dtype], _ = self.sample_data(
+                dtype=dtype, min_sep_time=min_sep_time, avg_time=avg_time,
+                scan_avg=scan_avg, uvdist_sections=uvdist_sections)
+            uv = self._ci_raw_uv if dtype == 'ci' else self.uv[dtype]
+            tracks[dtype] = uv[None, ...] if uv.ndim == 2 else uv
+
+        stacked_uv = np.concatenate([uv.transpose(0, 2, 1).reshape(-1, 2)
+                                     for uv in tracks.values()])
+        unique_uv, inverse = np.unique(stacked_uv, axis=0, return_inverse=True)
+        if parameters is not None:
+            previous = self.model.params
+            try:
+                rows = []
+                for row in parameters:
+                    model = self.get_model(row)
+                    rows.append(torch.as_tensor(model.sky_map() if use_dft else
+                                                model.sample_vis(unique_uv.T, ttype=ttype)))
+                if use_dft:
+                    images, fov = torch.stack(rows), self.fov
+                else:
+                    sampled = torch.stack(rows)
+            finally:
+                self.model.params = previous
+
+        if use_dft:
+            # Bound the size of the Fourier basis independently of the UV coverage.
+            block_size = max(1, 2**20 // (self.imgdim * self.imgdim))
+            if len(unique_uv):
+                sampled = torch.cat([vis.DFT(images, unique_uv[start:start + block_size],
+                                             xfov=fov, yfov=fov)
+                                     for start in range(0, len(unique_uv), block_size)], dim=-1)
+            else:
+                sampled = vis.DFT(images, unique_uv, xfov=fov, yfov=fov)
+
+        sections = self.uvdist_sections if uvdist_sections is None else uvdist_sections
+        predicted = {}
+        start = 0
+        for dtype, uv in tracks.items():
+            n_baselines, _, n_points = uv.shape
+            stop = start + n_baselines * n_points
+            indices = torch.as_tensor(inverse[start:stop], device=sampled.device)
+            baselines = sampled.index_select(-1, indices).reshape(sampled.shape[0], n_baselines, n_points)
+            predicted[dtype] = self._sampled_data_term(
+                dtype, baselines.unbind(dim=1), sections)
+            start = stop
+        return observed, sigma, predicted
 
     def _cache_observed_data(self, dtype, values, sigma, metadata, uvdist_sections,
                              n_baselines=1):

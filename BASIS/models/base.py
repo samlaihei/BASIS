@@ -383,7 +383,8 @@ class BaseModel(object):
             nvis = uv_t.shape[0]
 
         if ttype == 'direct' or ttype=='DFT' or ttype=='dft':
-            dvis = vis.DFT(_batch_image(self.sky_map()), uv_t, xfov=self.fov, yfov=self.fov)[0]
+            uv_rows = uv_t.T if uv_t.shape[0] == 2 else uv_t
+            dvis = vis.DFT(_batch_image(self.sky_map()), uv_rows, xfov=self.fov, yfov=self.fov)[0]
             return dvis
         
         else:
