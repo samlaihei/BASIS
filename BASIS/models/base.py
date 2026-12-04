@@ -342,6 +342,8 @@ class BaseModel(object):
 
         for factory, keys in self._component_specs:
             params = {name: self.params[key] for key, name in keys}
+            if factory is pixelgrid.pixelgrid and getattr(self, '_batch_validation_done', False):
+                params['validate_flux'] = False
             yield factory(dim=self.dim, fov=self.fov, **params)
 
     def sky_map(self, params=None):
@@ -398,6 +400,41 @@ class BaseModel(object):
                     )
                 avis = avis + mvis
             return avis
+
+    def sample_vis_batch(self, uv, parameters):
+        """Vectorize analytical model evaluation over parameter mappings with vmap.
+
+        The model's stored parameters are never mutated. Components and Fourier
+        modes retain their structural loops; parameter sets do not use Python
+        evaluation loops. Tensor inputs retain their autograd graph.
+        """
+        parameters = tuple(parameters)
+        if not parameters:
+            raise ValueError('Supply at least one parameter mapping.')
+        keys = tuple(self.params)
+        if any(set(row) != set(keys) for row in parameters):
+            raise ValueError('Batched parameters must match the model parameter keys.')
+        ref = next((value for row in parameters for value in row.values()
+                    if torch.is_tensor(value)), torch.as_tensor(uv))
+        dtype = ref.dtype if ref.is_floating_point() else torch.float64
+        columns = {key: torch.stack([torch.as_tensor(row[key], dtype=dtype, device=ref.device)
+                                     for row in parameters]) for key in keys}
+        dimensions = {key: 0 for key in keys}
+        for index, name in enumerate(self.model_list):
+            if _resolve_model_name(name) == 'pixelgrid':
+                pixel_keys = [key for key in keys if re.fullmatch(f'{index}_pix[0-9]+', key)]
+                if torch.any(torch.stack([columns[key] for key in pixel_keys]).sum(0) <= 0):
+                    raise ValueError('Pixelgrid has non-positive total flux.')
+        uv = torch.as_tensor(uv, device=ref.device)
+        # Reuse the scalar analytical implementation under a functional batch
+        # transform, on a local model object so no BatchedTensor escapes in state.
+        def evaluate(values):
+            model = object.__new__(BaseModel)
+            model.__dict__ = self.__dict__.copy()
+            model.params = values
+            model._batch_validation_done = True
+            return BaseModel.sample_vis(model, uv)
+        return torch.vmap(evaluate, in_dims=(dimensions,))(columns)
 
     def key_params(self): # only implemented for xsring and xsringauss
         """Returns key parameters for the model

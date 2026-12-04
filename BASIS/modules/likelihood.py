@@ -1,5 +1,6 @@
 from BASIS.models import base
 from BASIS.modules import utils, vis
+from BASIS.modules.observation import as_observation
 
 from collections.abc import Mapping
 
@@ -16,8 +17,8 @@ class ModelLikelihood(bilby.Likelihood):
 
         Parameters
         ----------
-        obs : eh.obsdata.ObsData
-            The observational data.
+        obs : Observation or ehtim.obsdata.Obsdata
+            Visibility data; legacy ehtim observations are converted to Observation.
         model_names : list of str, optional
             The names of the models to use (default is None).
         imgdim : int, optional
@@ -45,7 +46,7 @@ class ModelLikelihood(bilby.Likelihood):
 
         super().__init__()
         self.model_names = model_names
-        self.obs = obs
+        self.obs = as_observation(obs)
         self.imgdim = imgdim
         self.fov = fov
         self.count = count
@@ -305,6 +306,37 @@ class ModelLikelihood(bilby.Likelihood):
             lnlike += add_lnlike
         return lnlike
 
+    def log_likelihood_batch(self, parameters):
+        """Return differentiable log likelihoods for a sequence of parameter maps.
+
+        Model evaluation and observable construction are vectorized. No gradient
+        detaching or NumPy conversion is performed. Output shape is ``(batch,)``.
+        """
+        terms = [term for term, weight in self.dterms.items() if weight != 0]
+        data, sigma, predicted = self.sample_data_batch(parameters=parameters, dtypes=terms)
+        total = None
+        for term in terms:
+            model = predicted[term]
+            observed = utils.to_torch(data[term], like=model, complex_ok=True)
+            error = utils.to_torch(sigma[term], like=model)
+            residual = observed - model
+            if self.use_cov:
+                if term == 'cphase':
+                    residual = torch.atan2(torch.sin(residual), torch.cos(residual))
+                elif residual.is_complex():
+                    residual = torch.cat((residual.real, residual.imag), dim=-1)
+                inverse = utils.to_torch(self.cached_noise['invcov_'+term], like=residual)
+                logdet = utils.to_torch(self.cached_noise['logcovdet_'+term], like=residual)
+                chi2 = torch.einsum('bi,ij,bj->b', residual, inverse, residual)
+                value = -0.5 * (chi2 + logdet + residual.shape[-1]*np.log(2*np.pi))
+            else:
+                chi2 = ((1-torch.cos(residual))/error**2 if term == 'cphase'
+                        else torch.abs(residual/error)**2)
+                value = -0.5*(chi2 + torch.log(2*torch.pi*error**2)).sum(dim=-1)
+            value = value * (self.dterms[term]/100)
+            total = value if total is None else total + value
+        return total
+
     def sample_data(self, parameters=None, dtype='vis', ttype=None, min_sep_time=0,
                     avg_time=None, scan_avg=None, uvdist_sections=None, *, image=None, fov=None):
         """Sample one data term from model parameters or a raster image.
@@ -499,8 +531,8 @@ class ModelLikelihood(bilby.Likelihood):
         `dtypes` is a term name or iterable of names. It defaults to the terms
         in `self.dterms`. Parameter sampling defaults to the analytical model.
         Use `ttype='dft'` to render the models and Fourier-transform them as a
-        batch. Analytical components are evaluated per parameter set on the
-        shared UV coordinates, then the data terms are formed in batch.
+        batch. Analytical components use torch.vmap over parameter sets on the
+        shared UV coordinates; data terms and reductions retain the batch axis.
 
         Returns `(observed, sigma, predicted)`, three dictionaries keyed by term.
         The predictions are tensors of shape `(batch, n_features)` in input
@@ -555,19 +587,17 @@ class ModelLikelihood(bilby.Likelihood):
                                      for uv in tracks.values()])
         unique_uv, inverse = np.unique(stacked_uv, axis=0, return_inverse=True)
         if parameters is not None:
-            previous = self.model.params
-            try:
-                rows = []
-                for row in parameters:
-                    model = self.get_model(row)
-                    rows.append(torch.as_tensor(model.sky_map() if use_dft else
-                                                model.sample_vis(unique_uv.T, ttype=ttype)))
-                if use_dft:
-                    images, fov = torch.stack(rows), self.fov
-                else:
-                    sampled = torch.stack(rows)
-            finally:
-                self.model.params = previous
+            if use_dft:
+                # Raster renderers have image-specific normalization/blur paths.
+                previous = self.model.params
+                try:
+                    images = torch.stack([torch.as_tensor(self.get_model(row).sky_map())
+                                          for row in parameters])
+                    fov = self.fov
+                finally:
+                    self.model.params = previous
+            else:
+                sampled = self.model.sample_vis_batch(unique_uv.T, parameters)
 
         if use_dft:
             # Bound the size of the Fourier basis independently of the UV coverage.

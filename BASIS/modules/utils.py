@@ -82,7 +82,8 @@ def estimate_mc_noise(samples, calc_cov=True):
 
 
 def _any_tensor(*args):
-    return any(torch.is_tensor(arg) for arg in args)
+    return any(torch.is_tensor(arg) or
+               (isinstance(arg, (list, tuple)) and _any_tensor(*arg)) for arg in args)
 
 def _as_tensors(*args, dtype=None, device=None):
     tensors = []

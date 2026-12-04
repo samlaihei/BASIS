@@ -121,7 +121,8 @@ class gauss(object):
 
         else:
             uv = torch.as_tensor(uv)
-            stretch = torch.tensor([self.stretchx, self.stretchy], dtype=uv.dtype, device=uv.device)
+            stretch = torch.stack([torch.as_tensor(value, dtype=uv.dtype, device=uv.device)
+                                   for value in (self.stretchx, self.stretchy)])
             anaVis = vis.stretch_vis(uv, lambda uv: vis.elliptical_gauss(uv, self.I0, self.aq*self.gauss_sigma*1e-6/206265, self.gauss_sigma*1e-6/206265, -self.pa, offset=(-self.xoff*1e-6/206265, -self.yoff*1e-6/206265)), stretch)
             anaVis = vis.blur_by_gauss_kernel(uv, anaVis, self.gauss_blur_sigma*1e-6/206265)
             return anaVis

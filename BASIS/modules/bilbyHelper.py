@@ -23,6 +23,7 @@ import torch
 
 from BASIS.models import base
 from BASIS.modules.likelihood import ModelLikelihood
+from BASIS.modules.observation import load_uvfits
 from BASIS.modules.native_dynesty import NativeDynamicDynesty
 from BASIS.modules.priors import order_interchangeable_priors
 from BASIS.modules.utils import to_numpy
@@ -48,8 +49,10 @@ def periodic_angle_boundary(parameter, limits, enabled=True):
 
 
 class BilbyHelper:
-    """Prepare a fit from an ObsData or UVFITS path and run it with Bilby.
+    """Prepare a fit from an Observation, legacy Obsdata or UVFITS path and run it with Bilby.
 
+    Path inputs use pyuvdata by default; set ``obs_backend='ehtim'`` for the
+    legacy reader. ``reader_kwargs`` pass directly to the selected reader.
     ``outdir`` defaults to ``bilby_outdir/<label>``. ``likelihood_kwargs`` are
     passed to ModelLikelihood (image size, noise, averaging, covariance, etc.).
     ``sampler_kwargs`` are passed to Bilby; dynamic_dynesty uses the project's
@@ -60,6 +63,7 @@ class BilbyHelper:
     def __init__(self, obs, models, dterms=None, *, label='test', outdir=None,
                  sampler='dynamic_dynesty', npoints=250, ncpu=1, seed=123,
                  param_file=None, likelihood_kwargs=None, sampler_kwargs=None,
+                 obs_backend='pyuvdata', reader_kwargs=None,
                  order_components=True, order_parameter=None, periodic_angles=False,
                  brightest_value=10, closure_intensity_min=0.001,
                  closure_intensity_max=100, allow_torch_outputs=False):
@@ -74,8 +78,7 @@ class BilbyHelper:
                 pass  # Torch may already have started parallel work in a notebook.
 
         if isinstance(obs, (str, Path)):
-            import ehtim as eh
-            obs = eh.obsdata.load_uvfits(str(obs))
+            obs = load_uvfits(obs, backend=obs_backend, **dict(reader_kwargs or {}))
 
         models = [name.strip() for name in models.split(',')] if isinstance(models, str) else list(models)
 

@@ -82,7 +82,7 @@ class pixelgrid(object):
                  dim=128, fov=225,
                  gauss_blur_sigma=0,
                  interp_order=3,
-                 interp_mode=None,
+                 interp_mode=None, validate_flux=True,
                  **kwargs):
         """Creates a pixelgrid source model.
 
@@ -105,6 +105,7 @@ class pixelgrid(object):
         self.gauss_blur_sigma = gauss_blur_sigma
         self.interp_order = interp_order
         self.interp_mode = interp_mode
+        self.validate_flux = validate_flux
 
         self.dim = dim
         self.fov = fov
@@ -155,7 +156,9 @@ class pixelgrid(object):
             return model
 
         coarse = np.asarray(self.pixel_values, dtype=float).reshape(self.grid_n, self.grid_n)
-        mode = self.interp_mode if self.interp_mode is not None else _interp_mode_from_order(float(self.interp_order))
+        mode = self.interp_mode if self.interp_mode is not None else (
+            self.interp_order if torch.is_tensor(self.interp_order)
+            else _interp_mode_from_order(float(self.interp_order)))
         coarse_canvas = _embed_in_coarse_canvas_numpy(coarse)
         coarse_t = torch.as_tensor(coarse_canvas, dtype=torch.float64)
         model = _upsample_grid(coarse_t, self.dim, mode).detach().cpu().numpy()
@@ -202,6 +205,8 @@ class pixelgrid(object):
         start = (canvas_dim - self.grid_n) // 2
         spacing = self.fov * 4.84813681109536e-12 / canvas_dim
         centers = (torch.arange(self.grid_n, dtype=dtype, device=device) + start + 0.5 - canvas_dim / 2) * spacing
-        mode = self.interp_mode if self.interp_mode is not None else _interp_mode_from_order(float(self.interp_order))
+        mode = self.interp_mode if self.interp_mode is not None else (
+            self.interp_order if torch.is_tensor(self.interp_order)
+            else _interp_mode_from_order(float(self.interp_order)))
         return vis.pixelgrid(uv, coarse, self.I0, spacing, centers, mode,
-                             self.gauss_blur_sigma * 4.84813681109536e-12)
+                             self.gauss_blur_sigma * 4.84813681109536e-12, validate_flux=self.validate_flux)

@@ -10,7 +10,7 @@ import BASIS.modules.utils as utils
 
 MODEL_PARAMS = {
     "I0": {"value": 1, "limits": (0.05, 10), "fixed": False}, # Total flux density (Jy)
-    "Rp": {"value": 24, "limits": (10, 40), "fixed": False}, # Outer radius (uas)
+    "Rp": {"value": 24, "limits": (10, 60), "fixed": False}, # Outer radius (uas)
     "Rn_frac": {"value": 0.75, "limits": (0.05, 0.95), "fixed": False}, # Inner radius fraction (0-1)
     "ecn": {"value": 0.8, "limits": (0, 0.99), "fixed": False}, # Eccentricity (0-1)
     "f": {"value": 0.5, "limits": (0, 1), "fixed": False}, # Fading (0-1)
@@ -275,7 +275,8 @@ class xsringauss(object):
             u_rot = uv[0] * cos_term + uv[1] * sin_term
             v_rot = -uv[0] * sin_term + uv[1] * cos_term
             uv_rot = torch.stack([u_rot, v_rot], dim=0)
-            stretch = torch.tensor([self.stretchx, self.stretchy], dtype=uv.dtype, device=uv.device)
+            stretch = torch.stack([torch.as_tensor(value, dtype=uv.dtype, device=uv.device)
+                                   for value in (self.stretchx, self.stretchy)])
             anaVis = vis.stretch_vis(uv_rot, lambda uv: vis.slashed_crescent(uv, (1-self.gq)*self.I0, self.Rp*1e-6/206265, self.Rn*1e-6/206265, -self.ecn, self.f), stretch)
             anaVis += vis.stretch_vis(uv_rot, lambda uv: vis.circ_gauss(uv, self.bg_gauss_flux, self.bg_gauss_sigma*1e-6/206265, offset=(0,0)), stretch)
             anaVis += vis.stretch_vis(uv_rot, lambda uv: vis.circ_gauss(uv, self.floor_brightness, self.floor_sigma*1e-6/206265, offset=(-self.d*1e-6/206265,0)), stretch)

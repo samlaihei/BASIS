@@ -327,11 +327,9 @@ def blur_by_gauss_kernel(uv, vis, sigma):
     vis_blurred : array_like
         The blurred visibilities.
     """
-    if sigma <= 0:
-        return vis
     u, v = _split_uv(uv)
     vis = torch.as_tensor(vis, device=u.device)
-    sigma = _to_like(sigma, u)
+    sigma = torch.clamp_min(_to_like(sigma, u), 0)
     r_uv = torch.sqrt(u**2 + v**2)
     kernel = torch.exp(-2 * (torch.pi * sigma * r_uv) ** 2)
     vis_blurred = vis * kernel
@@ -441,6 +439,12 @@ def _interpolation_kernel_ft(frequency, mode):
     Polynomial moments give a stable Taylor expansion near zero; integration
     by parts evaluates the same piecewise cubic exactly at higher frequencies.
     """
+    if torch.is_tensor(mode):
+        # Numerical interpolation order can differ between vmap parameter rows.
+        nearest = _interpolation_kernel_ft(frequency, 'nearest')
+        linear = _interpolation_kernel_ft(frequency, 'bilinear')
+        cubic = _interpolation_kernel_ft(frequency, 'bicubic')
+        return torch.where(mode <= 0.5, nearest, torch.where(mode <= 1.5, linear, cubic))
     if mode == 'nearest':
         return torch.sinc(frequency)
     if mode == 'bilinear':
@@ -472,7 +476,7 @@ def _interpolation_kernel_ft(frequency, mode):
     return torch.where(small, series, exact)
 
 
-def pixelgrid(uv, pixels, flux, spacing, centers, mode='bicubic', sigma=0):
+def pixelgrid(uv, pixels, flux, spacing, centers, mode='bicubic', sigma=0, validate_flux=True):
     """Continuous interpolated-grid visibilities (angles in radians).
 
     ``pixels`` is indexed [y, x]; ``centers`` gives the shared x/y control
@@ -492,7 +496,7 @@ def pixelgrid(uv, pixels, flux, spacing, centers, mode='bicubic', sigma=0):
     centers = torch.as_tensor(centers, dtype=dtype, device=pixels.device)
     spacing = _to_like(spacing, u)
     total = pixels.sum()
-    if bool(total <= 0):
+    if validate_flux and bool(total <= 0):
         raise ValueError("Pixelgrid has non-positive total flux.")
     px = torch.exp(-2j * torch.pi * u[..., None] * centers)
     py = torch.exp(-2j * torch.pi * v[..., None] * centers)

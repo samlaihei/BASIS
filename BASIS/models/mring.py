@@ -225,7 +225,7 @@ class mring(object):
             v_rot = stretchx * uv[0] * sin_phi - stretchy * uv[1] * cos_phi
             rho_uv = torch.sqrt(u_rot**2 + v_rot**2)
             phi_uv = torch.atan2(v_rot, u_rot)
-            x_scale = uv.new_tensor(np.pi * self.d * 1e-6 / 206265.0)
+            x_scale = torch.as_tensor(np.pi * self.d * 1e-6 / 206265.0, dtype=uv.dtype, device=uv.device)
             x = x_scale * rho_uv
 
             anaVis = _bessel_jn(0, x).to(torch.complex64)
@@ -251,7 +251,7 @@ class mring(object):
                         coeff_t * e_pos_k + torch.conj(coeff_t) * e_neg_k
                     )
 
-            blur_scale = uv.new_tensor(np.pi * self.mrblur_fwhm * 1e-6 / 206265.0)
+            blur_scale = torch.as_tensor(np.pi * self.mrblur_fwhm * 1e-6 / 206265.0, dtype=uv.dtype, device=uv.device)
             log2 = uv.new_tensor(np.log(2.0))
             blur = torch.exp(-((blur_scale * rho_uv) ** 2) / (4 * log2))
             anaVis = anaVis * self.I0 * blur

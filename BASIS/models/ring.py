@@ -101,7 +101,8 @@ class ring(object):
         u_rot = uv[0] * cos_term + uv[1] * sin_term
         v_rot = -uv[0] * sin_term + uv[1] * cos_term
         uv_rot = torch.stack([u_rot, v_rot], dim=0)
-        stretch = torch.tensor([self.stretchx, self.stretchy], dtype=uv.dtype, device=uv.device)
+        stretch = torch.stack([torch.as_tensor(value, dtype=uv.dtype, device=uv.device)
+                                   for value in (self.stretchx, self.stretchy)])
 
         # Ring = outer disk - inner disk, with constant surface brightness and total flux I0
         denom = (self.Rp**2 - self.Rn**2)

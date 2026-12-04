@@ -260,11 +260,12 @@ class mgring(object):
             sin_phi = torch.sin(phi)
             u_rot = stretchx * uv[0] * cos_phi + stretchy * uv[1] * sin_phi
             v_rot = stretchx * uv[0] * sin_phi - stretchy * uv[1] * cos_phi
-            stretch = torch.tensor([self.stretchx, self.stretchy], dtype=uv.dtype, device=uv.device)
+            stretch = torch.stack([torch.as_tensor(value, dtype=uv.dtype, device=uv.device)
+                                   for value in (self.stretchx, self.stretchy)])
             rho_uv = torch.sqrt(u_rot**2 + v_rot**2)
             phi_uv = torch.atan2(v_rot, u_rot)
 
-            x_scale = uv.new_tensor(np.pi * self.d * 1e-6 / 206265.0)
+            x_scale = torch.as_tensor(np.pi * self.d * 1e-6 / 206265.0, dtype=uv.dtype, device=uv.device)
             x = x_scale * rho_uv
             anaVis = _bessel_jn(0, x).to(torch.complex64)
             coeffs = torch.as_tensor(self.coeffs, dtype=anaVis.dtype, device=uv.device)
@@ -289,10 +290,13 @@ class mgring(object):
                         coeff_t * e_pos_k + torch.conj(coeff_t) * e_neg_k
                     )
 
-            blur_scale = uv.new_tensor(np.pi * self.mrblur_fwhm * 1e-6 / 206265.0)
+            blur_scale = torch.as_tensor(np.pi * self.mrblur_fwhm * 1e-6 / 206265.0, dtype=uv.dtype, device=uv.device)
             log2 = uv.new_tensor(np.log(2.0))
             blur = torch.exp(-((blur_scale * rho_uv) ** 2) / (4 * log2))
             anaVis = anaVis * self.I0 * blur
-            if self.concGaussFlux > 0:
-                anaVis += vis.stretch_vis(uv, lambda uv: vis.circ_gauss(uv, self.concGaussFlux, self.concGaussSigma*1e-6/206265, offset=(0,0)), stretch=stretch)
+            flux = torch.as_tensor(self.concGaussFlux, dtype=uv.dtype, device=uv.device)
+            flux = torch.where(flux > 0, flux, torch.zeros_like(flux))
+            anaVis = anaVis + vis.stretch_vis(
+                uv, lambda uv: vis.circ_gauss(uv, flux, self.concGaussSigma*1e-6/206265,
+                                              offset=(0,0)), stretch=stretch)
             return anaVis
