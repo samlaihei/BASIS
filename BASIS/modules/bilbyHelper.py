@@ -24,7 +24,7 @@ import torch
 from BASIS.models import base
 from BASIS.modules.likelihood import ModelLikelihood
 from BASIS.modules.observation import load_uvfits
-from BASIS.modules.native_dynesty import NativeDynamicDynesty
+from BASIS.modules.nativeDynasty import NativeDynamicDynesty
 from BASIS.modules.priors import order_interchangeable_priors
 from BASIS.modules.utils import to_numpy
 
