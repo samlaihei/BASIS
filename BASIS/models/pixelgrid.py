@@ -180,7 +180,7 @@ class pixelgrid(object):
         uv : array_like
             The (u, v) coordinates in wavelengths.
         ttype : str
-            'analytical' (default), or 'direct'/'DFT' for the raster DFT.
+            'analytical' (default), 'direct'/'dft' or 'fast'/'fft'.
             The analytic model retains signed bicubic lobes and evaluates
             Gaussian convolution without image-FOV truncation.
 
@@ -189,11 +189,9 @@ class pixelgrid(object):
         vis : array_like
             The sampled visibilities.
         """
-        if ttype.lower() in ('direct', 'dft'):
-            image = self.sky_map()
-            return vis.DFT(image.unsqueeze(0) if torch.is_tensor(image) else np.expand_dims(image, 0), uv, xfov=self.fov, yfov=self.fov)[0]
-        if ttype.lower() not in ('analytical', 'analytic'):
-            raise ValueError("Unknown visibility sampling method: " + str(ttype))
+        transform = vis.fourier_transform(ttype)
+        if transform is not None:
+            return transform(self.sky_map(), uv, xfov=self.fov, yfov=self.fov)
 
         values = [self.I0, self.gauss_blur_sigma] + self.pixel_values
         ref = next((value for value in values if torch.is_tensor(value)), None)

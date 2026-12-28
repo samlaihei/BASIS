@@ -88,17 +88,16 @@ class point(object):
         uv : array_like
             The (u, v) coordinates in wavelengths.
         ttype : str
-            The type of sampling method ('analytical' or 'direct').
+            The type of sampling method ('analytical', 'direct'/'dft' or 'fast'/'fft').
 
         Returns
         -------
         vis : array_like
             The sampled visibilities.
         """
-        if ttype == 'direct' or ttype=='DFT' or ttype=='dft':
-            image = self.sky_map()
-            dvis = vis.DFT(image.unsqueeze(0) if torch.is_tensor(image) else np.expand_dims(image, 0), uv, xfov=self.fov, yfov=self.fov)[0]
-            return dvis
+        transform = vis.fourier_transform(ttype)
+        if transform is not None:
+            return transform(self.sky_map(), uv, xfov=self.fov, yfov=self.fov)
 
         else:
             uv = torch.as_tensor(uv)

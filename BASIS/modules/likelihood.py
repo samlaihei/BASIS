@@ -273,7 +273,7 @@ class ModelLikelihood(DataTerms, bilby.Likelihood):
             The data type to sample ('vis', 'visamp', 'bispec', 'cphase', 'camp', 'logcamp', 'ci'). Default is 'vis'.
         ttype : str, optional
             Visibility sampling method. Defaults to 'analytical' for parameters
-            and 'dft' for images.
+            and 'dft' for images. Use 'fast' or 'fft' for interpolated FFT sampling.
         min_sep_time : float, optional
             The minimum separation time in seconds between repeated triangles or quadrangles (default is 0).
         avg_time : float, optional
@@ -334,12 +334,12 @@ class ModelLikelihood(DataTerms, bilby.Likelihood):
         Supply exactly one of `parameters` (one mapping per model) or `images`
         (an array or sequence with shape `(batch, self.imgdim, self.imgdim)`).
         Image values are in Jy per pixel, with the same orientation as
-        `BaseModel.sky_map()`. Image sampling uses the DFT and a common field of
+        `BaseModel.sky_map()`. Image sampling defaults to DFT and uses a common field of
         view in microarcseconds, defaulting to `self.fov`.
 
         `dtypes` is a term name or iterable of names. It defaults to the terms
         in `self.dterms`. Parameter sampling defaults to the analytical model.
-        Use `ttype='dft'` to render the models and Fourier-transform them as a
+        Use 'direct'/'dft' or 'fast'/'fft' to transform composite images as a
         batch. Analytical components use torch.vmap over parameter sets on the
         shared UV coordinates; data terms and reductions retain the batch axis.
 
@@ -359,12 +359,10 @@ class ModelLikelihood(DataTerms, bilby.Likelihood):
 
         if ttype is None:
             ttype = 'analytical' if images is None else 'dft'
-        if ttype.lower() not in ('analytical', 'analytic', 'direct', 'dft'):
-            raise ValueError("ttype must be 'analytical' or 'dft'.")
-        use_dft = ttype.lower() in ('direct', 'dft')
+        transform = vis.fourier_transform(ttype)
         if images is not None:
-            if not use_dft:
-                raise ValueError("Image sampling requires ttype='dft'.")
+            if transform is None:
+                raise ValueError("Image sampling requires ttype='dft' or 'fft'.")
             fov = float(self.fov if fov is None else fov)
             if not np.isfinite(fov) or fov <= 0:
                 raise ValueError("fov must be positive and finite.")
@@ -396,27 +394,9 @@ class ModelLikelihood(DataTerms, bilby.Likelihood):
                                      for uv in tracks.values()])
         unique_uv, inverse = np.unique(stacked_uv, axis=0, return_inverse=True)
         if parameters is not None:
-            if use_dft:
-                # Raster renderers have image-specific normalization/blur paths.
-                previous = self.model.params
-                try:
-                    images = torch.stack([torch.as_tensor(self.get_model(row).sky_map())
-                                          for row in parameters])
-                    fov = self.fov
-                finally:
-                    self.model.params = previous
-            else:
-                sampled = self.model.sample_vis_batch(unique_uv.T, parameters)
-
-        if use_dft:
-            # Bound the size of the Fourier basis independently of the UV coverage.
-            block_size = max(1, 2**20 // (self.imgdim * self.imgdim))
-            if len(unique_uv):
-                sampled = torch.cat([vis.DFT(images, unique_uv[start:start + block_size],
-                                             xfov=fov, yfov=fov)
-                                     for start in range(0, len(unique_uv), block_size)], dim=-1)
-            else:
-                sampled = vis.DFT(images, unique_uv, xfov=fov, yfov=fov)
+            sampled = self.model.sample_vis_batch(unique_uv.T, parameters, ttype=ttype)
+        else:
+            sampled = transform(images, unique_uv, xfov=fov, yfov=fov)
 
         sections = self.uvdist_sections if uvdist_sections is None else uvdist_sections
         predicted = {}
@@ -522,7 +502,7 @@ class ModelLikelihood(DataTerms, bilby.Likelihood):
         parameters : dict
             The model parameters.
         ttype : str, optional
-            The type of sampling ('analytical' or 'dft'). Default is 'analytical'.
+            The type of sampling ('analytical', 'direct'/'dft' or 'fast'/'fft'). Default is 'analytical'.
         avg_time : float, optional
             The averaging time in seconds for the data. Default is self.avg_time.
         scan_avg : bool, optional
@@ -537,6 +517,13 @@ class ModelLikelihood(DataTerms, bilby.Likelihood):
         all_model_data : dict
             A dictionary containing the sampled model data for each data type.
         """
+        if parameters is not None and vis.fourier_transform(ttype) is not None:
+            # Share the composite image and union of UV tracks across all terms.
+            data, sigma, predictions = self.sample_data_batch(
+                parameters=[parameters], dtypes=self.supported_terms, ttype=ttype,
+                avg_time=avg_time, scan_avg=scan_avg)
+            return data, sigma, {name: values[0] for name, values in predictions.items()}
+
         all_data, all_sigma, all_model_data = {}, {}, {}
         dtypes = self.supported_terms
         for dtype in dtypes:

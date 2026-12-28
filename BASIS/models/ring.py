@@ -79,15 +79,9 @@ class ring(object):
 
     def sample_vis(self, uv, ttype="analytical"):
         """Samples visibilities at (u, v) coordinates."""
-        if ttype in ("direct", "DFT", "dft"):
-            image = self.sky_map()
-            dvis = vis.DFT(
-                image.unsqueeze(0) if torch.is_tensor(image) else np.expand_dims(image, 0),
-                uv,
-                xfov=self.fov,
-                yfov=self.fov
-            )[0]
-            return dvis
+        transform = vis.fourier_transform(ttype)
+        if transform is not None:
+            return transform(self.sky_map(), uv, xfov=self.fov, yfov=self.fov)
 
         uv = torch.as_tensor(uv)
         if uv.ndim != 2 or (uv.shape[0] != 2 and uv.shape[1] != 2):

@@ -2,6 +2,7 @@ from __future__ import division
 from __future__ import print_function
 
 from builtins import object
+from copy import copy
 import re
 import numpy as np
 import torch
@@ -21,11 +22,6 @@ from BASIS.models import (
 )
 from BASIS.modules import vis
 
-
-def _batch_image(image):
-    if torch.is_tensor(image):
-        return image.unsqueeze(0)
-    return np.expand_dims(image, 0)
 
 MODEL_LIST = {'point': point.point, 'disk':disk.disk, 'gauss':gauss.gauss, 'sdisk':sdisk.sdisk,
               'ring':ring.ring, 'xsring':xsring.xsring, 'xsringauss':xsringauss.xsringauss,
@@ -372,6 +368,8 @@ class BaseModel(object):
 
         Args:
             uv (2D array) : UV coordinates for sampling
+            ttype (str) : Sum analytical component visibilities, or transform
+                the composite image using direct/dft or interpolated fast/fft.
         Returns:
             Sampled visibility data (1D array)
         """
@@ -384,11 +382,10 @@ class BaseModel(object):
         else:
             nvis = uv_t.shape[0]
 
-        if ttype == 'direct' or ttype=='DFT' or ttype=='dft':
+        transform = vis.fourier_transform(ttype)
+        if transform is not None:
             uv_rows = uv_t.T if uv_t.shape[0] == 2 else uv_t
-            dvis = vis.DFT(_batch_image(self.sky_map()), uv_rows, xfov=self.fov, yfov=self.fov)[0]
-            return dvis
-        
+            return transform(self.sky_map(), uv_rows, xfov=self.fov, yfov=self.fov)
         else:
             avis = torch.zeros(nvis, dtype=torch.complex64, device=uv_t.device)
             for model_instance in self._components():
@@ -401,12 +398,11 @@ class BaseModel(object):
                 avis = avis + mvis
             return avis
 
-    def sample_vis_batch(self, uv, parameters):
-        """Vectorize analytical model evaluation over parameter mappings with vmap.
+    def sample_vis_batch(self, uv, parameters, ttype="analytical"):
+        """Sample a batch using analytical vmap or a transform of composite images.
 
-        The model's stored parameters are never mutated. Components and Fourier
-        modes retain their structural loops; parameter sets do not use Python
-        evaluation loops. Tensor inputs retain their autograd graph.
+        The model's stored parameters are never mutated. Raster sampling renders each parameter set
+        before transforming the stack. Tensor inputs retain their autograd graph.
         """
         parameters = tuple(parameters)
         if not parameters:
@@ -414,6 +410,17 @@ class BaseModel(object):
         keys = tuple(self.params)
         if any(set(row) != set(keys) for row in parameters):
             raise ValueError('Batched parameters must match the model parameter keys.')
+        transform = vis.fourier_transform(ttype)
+        if transform is not None:
+            model = copy(self)
+            images = []
+            for row in parameters:
+                model.params = row
+                images.append(torch.as_tensor(model.sky_map()))
+            coords = torch.as_tensor(uv)
+            rows = coords.T if coords.shape[0] == 2 else coords
+            return transform(torch.stack(images), rows, xfov=self.fov, yfov=self.fov)
+
         ref = next((value for row in parameters for value in row.values()
                     if torch.is_tensor(value)), torch.as_tensor(uv))
         dtype = ref.dtype if ref.is_floating_point() else torch.float64
