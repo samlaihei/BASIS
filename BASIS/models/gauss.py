@@ -71,9 +71,8 @@ class gauss(object):
         """
         if utils._any_tensor([self.I0, self.gauss_sigma, self.aq, self.pa, self.xoff, self.yoff, self.gauss_blur_sigma, self.stretchx, self.stretchy]):
             ref = next(v for v in [self.I0, self.gauss_sigma, self.aq, self.pa, self.xoff, self.yoff, self.gauss_blur_sigma, self.stretchx, self.stretchy] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            xx, yy = axis[None, :], axis[:, None]
             pa = torch.as_tensor(self.pa, dtype=ref.dtype, device=ref.device)
             cos_pa = torch.cos(pa)
             sin_pa = torch.sin(pa)
@@ -89,7 +88,7 @@ class gauss(object):
 
         cos_pa = np.cos(self.pa)
         sin_pa = np.sin(self.pa)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
+        xx, yy = self.X[None, :], self.Y[:, None]
         y0 = xx * cos_pa / self.stretchx - yy * sin_pa / self.stretchy - self.xoff * cos_pa + self.yoff * sin_pa
         x0 = yy * cos_pa / self.stretchy + xx * sin_pa / self.stretchx - self.yoff * cos_pa - self.xoff * sin_pa
         r0 = x0 ** 2 + (y0 / self.aq) ** 2

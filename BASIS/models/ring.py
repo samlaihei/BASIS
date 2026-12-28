@@ -45,9 +45,8 @@ class ring(object):
         """Generates ring intensity map with total flux I0."""
         if utils._any_tensor([self.I0, self.Rp, self.Rn, self.phi, self.stretchx, self.stretchy, self.gauss_blur_sigma]):
             ref = next(v for v in [self.I0, self.Rp, self.Rn, self.phi, self.stretchx, self.stretchy, self.gauss_blur_sigma] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov / 2, self.fov / 2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov / 2, self.fov / 2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing="xy")
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            xx, yy = axis[None, :], axis[:, None]
             Rp, Rn, I0, phi, stretchx, stretchy = utils._as_tensors(
                 self.Rp, self.Rn, self.I0, self.phi, self.stretchx, self.stretchy,
                 dtype=ref.dtype, device=ref.device
@@ -65,7 +64,7 @@ class ring(object):
 
         cos_phi = np.cos(self.phi + np.pi / 2)
         sin_phi = np.sin(self.phi + np.pi / 2)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing="xy")
+        xx, yy = self.X[None, :], self.Y[:, None]
         x0 = xx * cos_phi / self.stretchx + yy * sin_phi / self.stretchy
         y0 = -yy * cos_phi / self.stretchy + xx * sin_phi / self.stretchx
         R2 = x0**2 + y0**2

@@ -4,7 +4,6 @@ from __future__ import print_function
 from builtins import object
 import numpy as np
 import torch
-import BASIS.modules.imutils as imutils
 import BASIS.modules.vis as vis
 import scipy.special as sp
 import BASIS.modules.utils as utils
@@ -48,20 +47,86 @@ def _bessel_jn(n, x):
     return j_n
 
 
-def _modified_bessel_in(n, x):
-    if n == 0:
-        return torch.special.i0(x)
-    if n == 1:
-        return torch.special.i1(x)
+def _scaled_modes(arg, count):
+    """Yield exp(-arg) I_k(arg) once per mode, including the constant mode."""
+    tensor = torch.is_tensor(arg)
+    special = torch.special if tensor else sp
+    previous = special.i0e(arg)
+    yield previous
+    if not count:
+        return
+    current = special.i1e(arg)
+    yield current
+    if count == 1:
+        return
 
-    i_nm1 = torch.special.i0(x)
-    i_n = torch.special.i1(x)
-    safe_x = torch.where(x == 0, torch.ones_like(x), x)
-    for k in range(1, n):
-        i_np1 = i_nm1 - (2.0 * k / safe_x) * i_n
-        i_np1 = torch.where(x == 0, torch.zeros_like(i_np1), i_np1)
-        i_nm1, i_n = i_n, i_np1
-    return i_n
+    # Forward recurrence loses precision near the origin. For tensors,
+    # compute I_k/I_(k-1) backwards there, keeping the calculation on device.
+    if tensor:
+        cutoff = 2 * count
+        small = arg < cutoff
+        x = arg.clamp_max(cutoff)
+        safe = arg.clamp_min(cutoff)
+        ratio = 0.
+        ratios = {}
+        # Start well above both the requested order and the largest x.
+        for k in range(cutoff + 20, 1, -1):
+            ratio = x / (2 * k + x * ratio)
+            if k <= count:
+                ratios[k] = ratio
+    else:
+        safe = np.maximum(arg, 1)
+    for k in range(2, count + 1):
+        following = previous - (2 * (k - 1) / safe) * current
+        if tensor:
+            following = torch.where(small, current * ratios[k], following)
+        else:
+            small = arg < max(1, k * k / 4)
+            following[small] = sp.ive(k, arg[small])
+        yield following
+        previous, current = current, following
+
+
+def _ring_image(model, ref):
+    """Render the common ring component of mring and mgring."""
+    tensor = ref is not None
+    backend = torch if tensor else np
+    if tensor:
+        axis = torch.linspace(-model.fov/2, model.fov/2, model.dim,
+                              dtype=ref.dtype, device=ref.device)
+        xx, yy = axis[None, :], axis[:, None]
+        phi = torch.as_tensor(model.phi, dtype=ref.dtype, device=ref.device)
+        coeffs = torch.as_tensor(model.coeffs, device=ref.device)
+    else:
+        xx, yy = model.X[None, :], model.Y[:, None]
+        phi, coeffs = model.phi, model.coeffs
+
+    c, s = backend.cos(phi), backend.sin(phi)
+    x = xx * c / model.stretchx + yy * s / model.stretchy
+    y = -yy * c / model.stretchy + xx * s / model.stretchx
+    if tensor:
+        # At the fixed centre of an odd grid the polar angle is arbitrary.
+        # Avoid undefined derivatives of sqrt and atan2 at (0, 0).
+        centre = (x == 0) & (y == 0)
+        radius = torch.sqrt((x.square() + y.square()).masked_fill(centre, 1)).masked_fill(centre, 0)
+        angle = torch.atan2(y, x.masked_fill(centre, 1))
+    else:
+        radius = np.sqrt(x**2 + y**2)
+        angle = np.arctan2(y, x)
+    scale = 4 * np.log(2) / model.mrblur_fwhm**2
+    arg = scale * radius * model.d
+    # Absorb the exponential from the scaled Bessel functions into the
+    # Gaussian to avoid overflow for narrow rings.
+    envelope = backend.exp(-scale * (radius - model.Rp)**2)
+    modes = _scaled_modes(arg, len(coeffs))
+    intensity = next(modes)
+    for k, (coeff, radial) in enumerate(zip(coeffs, modes), 1):
+        # I_-k = I_k. The two angular terms are complex conjugates.
+        phase = k * angle
+        harmonic = coeff.real * backend.cos(phase) - coeff.imag * backend.sin(phase)
+        intensity = intensity + 2 * radial * harmonic
+    image = envelope * intensity
+    return image / image.sum() * model.I0
 
 
 class mring(object):
@@ -132,62 +197,10 @@ class mring(object):
 
     
     def sky_map(self):
-        """Generates the intensity map of the model
-         
-        Returns:
-            Intensity map of the model
-        """ 
-        tensor_params = [self.I0, self.Rp, self.phi, self.mrblur_sigma,
-                         self.stretchx, self.stretchy, *self.coeff_magnitudes,
-                         *self.coeff_phases]
-        if utils._any_tensor(tensor_params):
-            ref = next(value for value in tensor_params if torch.is_tensor(value))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
-            I0, Rp, phi, mrblur_fwhm, stretchx, stretchy = utils._as_tensors(self.I0, self.Rp, self.phi, self.mrblur_fwhm, self.stretchx, self.stretchy, dtype=ref.dtype, device=ref.device)
-            cos_phi = torch.cos(phi)
-            sin_phi = torch.sin(phi)
-            x0 = xx * cos_phi / stretchx + yy * sin_phi / stretchy
-            y0 = -yy * cos_phi / stretchy + xx * sin_phi / stretchx
-            r0 = torch.sqrt(x0**2 + y0**2)
-            phi0 = torch.atan2(y0, x0)
-            arg = 4 * torch.log(torch.tensor(2.0, dtype=ref.dtype, device=ref.device)) * r0 * self.d / mrblur_fwhm**2
-            gauss_blur = 4 * torch.log(torch.tensor(2.0, dtype=ref.dtype, device=ref.device)) * I0 / (mrblur_fwhm**2)
-            gauss_blur = gauss_blur * torch.exp(-4 * torch.log(torch.tensor(2.0, dtype=ref.dtype, device=ref.device)) * (r0**2 + Rp**2) / mrblur_fwhm**2)
-            mring = _modified_bessel_in(0, arg).to(torch.complex64)
-            for m, coeff in enumerate(self.coeffs):
-                k = m + 1
-                coeff_t = torch.as_tensor(coeff, dtype=mring.dtype, device=ref.device)
-                ik = _modified_bessel_in(k, arg)
-                mring = mring + coeff_t * ik * torch.polar(torch.ones_like(phi0), k * phi0) + torch.conj(coeff_t) * ik * torch.polar(torch.ones_like(phi0), -k * phi0)
-            mring_arr = gauss_blur * torch.real(mring)
-            mring_arr = torch.real(mring_arr) / mring_arr.sum() * I0
-            return mring_arr
-
-        A = 4 * np.log(2) * self.I0 / (self.mrblur_fwhm**2)
-        cos_phi = np.cos(self.phi)
-        sin_phi = np.sin(self.phi)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
-        x0 = xx * cos_phi / self.stretchx + yy * sin_phi / self.stretchy
-        y0 = -yy * cos_phi / self.stretchy + xx * sin_phi / self.stretchx
-        r0 = np.sqrt(x0**2 + y0**2)
-        phi0 = np.arctan2(y0, x0)
-
-        arg = 4 * np.log(2) * r0 * self.d / self.mrblur_fwhm**2
-        gauss_blur = A * np.exp(-4 * np.log(2) * (r0**2 + self.Rp**2) / self.mrblur_fwhm**2)
-
-        mring = sp.iv(0, arg) + 0j
-        for m, coeff in enumerate(self.coeffs):
-            k = m + 1
-            mring += coeff * sp.iv(k, arg) * np.exp(1j * k * phi0)
-            mring += np.conj(coeff) * sp.iv(-k, arg) * np.exp(-1j * k * phi0)
-
-        mring_arr = gauss_blur * np.real(mring)
-
-        mring_arr = np.real(mring_arr)/np.sum(mring_arr)*self.I0
-
-        return mring_arr
+        """Generate the flux-normalized m-ring image."""
+        params = (self.I0, self.Rp, self.phi, self.mrblur_sigma, self.stretchx,
+                  self.stretchy, *self.coeff_magnitudes, *self.coeff_phases)
+        return _ring_image(self, next((v for v in params if torch.is_tensor(v)), None))
 
     def sample_vis(self, uv, ttype='analytical'):
         """Samples the visibilities at given (u, v) coordinates.

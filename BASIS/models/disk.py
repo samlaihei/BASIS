@@ -64,9 +64,8 @@ class disk(object):
         """
         if utils._any_tensor([self.I0, self.Rp, self.xoff, self.yoff, self.gauss_blur_sigma, self.stretchx, self.stretchy]):
             ref = next(v for v in [self.I0, self.Rp, self.xoff, self.yoff, self.gauss_blur_sigma, self.stretchx, self.stretchy] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            xx, yy = axis[None, :], axis[:, None]
             xoff, yoff = utils._as_tensors(self.xoff, self.yoff, dtype=ref.dtype, device=ref.device)
             Rp, I0, stretchx, stretchy = utils._as_tensors(self.Rp, self.I0, self.stretchx, self.stretchy, dtype=ref.dtype, device=ref.device)
             radius = torch.sqrt(((xx - xoff) / stretchx) ** 2 + ((yy - yoff) / stretchy) ** 2)
@@ -74,8 +73,7 @@ class disk(object):
             disk_arr = disk_arr / disk_arr.sum() * I0
             return imutils.gauss_blur(disk_arr, self.gauss_blur_sigma, self.psize)
 
-        disk_arr = np.zeros((self.dim, self.dim))
-        xx, yy = np.meshgrid(self.X, self.Y)
+        xx, yy = self.X[None, :], self.Y[:, None]
         r2 = ((xx - self.xoff * self.stretchx) / self.stretchx) ** 2 + ((yy - self.yoff * self.stretchy) / self.stretchy) ** 2
         disk_arr = (r2 <= self.Rp ** 2).astype(float)
         disk_arr = disk_arr / np.sum(disk_arr) * self.I0

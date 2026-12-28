@@ -92,18 +92,22 @@ def gauss_blur(image, sigma, psize):
         image_t = image if torch.is_tensor(image) else torch.as_tensor(image)
         sigma_t = torch.as_tensor(sigma, dtype=image_t.dtype, device=image_t.device)
         psize_t = torch.as_tensor(psize, dtype=image_t.dtype, device=image_t.device)
-        if float(sigma_t.detach().cpu()) <= 0:
+        width = sigma_t / psize_t
+        pixels = float(width.detach().cpu())
+        if pixels <= 0:
             return image_t
 
-        kernel_size = int(6 * float((sigma_t / psize_t).detach().cpu()))
+        kernel_size = int(6 * pixels)
         if kernel_size % 2 == 0:
             kernel_size += 1
         ax = torch.linspace(-(kernel_size // 2), kernel_size // 2, kernel_size, dtype=image_t.dtype, device=image_t.device)
-        xx, yy = torch.meshgrid(ax, ax, indexing='xy')
-        kernel = torch.exp(-(xx**2 + yy**2) / (2.0 * (sigma_t / psize_t)**2))
+        # The square Gaussian kernel factors into two zero-padded 1D filters.
+        kernel = torch.exp(-ax.square() / (2 * width**2))
         kernel = kernel / kernel.sum()
-        blurred_image = F.conv2d(image_t.unsqueeze(0).unsqueeze(0), kernel.view(1, 1, kernel_size, kernel_size), padding=kernel_size // 2)
-        return blurred_image.squeeze(0).squeeze(0)
+        radius = kernel_size // 2
+        horizontal = F.conv2d(image_t[None, None], kernel[None, None, None, :],
+                              padding=(0, radius))
+        return F.conv2d(horizontal, kernel[None, None, :, None], padding=(radius, 0))[0, 0]
 
     if sigma <= 0:
         return image
@@ -111,9 +115,10 @@ def gauss_blur(image, sigma, psize):
     if kernel_size % 2 == 0:
         kernel_size += 1
     ax = np.linspace(-(kernel_size // 2), kernel_size // 2, kernel_size)
-    xx, yy = np.meshgrid(ax, ax)
-    kernel = np.exp(-(xx**2 + yy**2) / (2.0 * (sigma / psize)**2))
-    kernel /= np.sum(kernel)
-    blurred_image = fftconvolve(image, kernel, mode='same')
-    return blurred_image
+    kernel = np.exp(-ax**2 / (2 * (sigma / psize)**2))
+    kernel /= kernel.sum()
+    image = np.asarray(image)
+    if image.ndim == 2 and image.dtype == np.float64:
+        return cv2.sepFilter2D(image, -1, kernel, kernel, borderType=cv2.BORDER_CONSTANT)
+    return fftconvolve(image, np.outer(kernel, kernel), mode='same')
 

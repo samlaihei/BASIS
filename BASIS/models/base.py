@@ -354,7 +354,8 @@ class BaseModel(object):
         for model_instance in self._components():
             model_image = model_instance.sky_map()
             if image is None:
-                image = torch.zeros_like(model_image) if torch.is_tensor(model_image) else np.zeros_like(model_image)
+                image = model_image
+                continue
             if torch.is_tensor(image) or torch.is_tensor(model_image):
                 if not torch.is_tensor(image):
                     image = torch.as_tensor(image, dtype=model_image.dtype, device=model_image.device)

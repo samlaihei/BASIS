@@ -4,9 +4,8 @@ from __future__ import print_function
 from builtins import object
 import numpy as np
 import torch
-import BASIS.modules.imutils as imutils
+from BASIS.models.mring import _ring_image
 import BASIS.modules.vis as vis
-import scipy.special as sp
 import BASIS.modules.utils as utils
 
 
@@ -48,22 +47,6 @@ def _bessel_jn(n, x):
             j_np1 = torch.where(x == 0, torch.zeros_like(j_np1), j_np1)
         j_nm1, j_n = j_n, j_np1
     return j_n
-
-
-def _modified_bessel_in(n, x):
-    if n == 0:
-        return torch.special.i0(x)
-    if n == 1:
-        return torch.special.i1(x)
-
-    i_nm1 = torch.special.i0(x)
-    i_n = torch.special.i1(x)
-    safe_x = torch.where(x == 0, torch.ones_like(x), x)
-    for k in range(1, n):
-        i_np1 = i_nm1 - (2.0 * k / safe_x) * i_n
-        i_np1 = torch.where(x == 0, torch.zeros_like(i_np1), i_np1)
-        i_nm1, i_n = i_n, i_np1
-    return i_n
 
 
 class mgring(object):
@@ -134,97 +117,29 @@ class mgring(object):
         self.psize = (self.X[1]-self.X[0])
         
 
-    def concGauss_component(self):
-        """Generates the central Gaussian component of the model.
-
-        Returns:
-            Central Gaussian component of the model
-        """
-        if utils._any_tensor([self.concGaussFlux, self.concGaussSigma, self.phi]):
-            ref = next(v for v in [self.concGaussFlux, self.concGaussSigma, self.phi] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
-            bg_gauss_flux, bg_gauss_sigma = utils._as_tensors(self.concGaussFlux, self.concGaussSigma, dtype=ref.dtype, device=ref.device)
-            cos_phi = torch.cos(self.phi+torch.pi/2)
-            sin_phi = torch.sin(self.phi+torch.pi/2)
-            stretchx, stretchy = utils._as_tensors(self.stretchx, self.stretchy, dtype=ref.dtype, device=ref.device)
-            x0 = xx * cos_phi / stretchx + yy * sin_phi / stretchy
-            y0 = -yy * cos_phi / stretchy + xx * sin_phi / stretchx
-            bg_gauss_arr = torch.exp(-(x0**2 + y0**2)/(2.*bg_gauss_sigma**2))
-            bg_gauss_arr = bg_gauss_arr / bg_gauss_arr.sum() * bg_gauss_flux
-            return bg_gauss_arr
-        cos_phi = np.cos(self.phi+np.pi/2)
-        sin_phi = np.sin(self.phi+np.pi/2)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
-        x0 = xx * cos_phi / self.stretchx + yy * sin_phi / self.stretchy
-        y0 = -yy * cos_phi / self.stretchy + xx * sin_phi / self.stretchx
-        bg_gauss_arr = np.exp(-(x0**2 + y0**2)/(2.*self.concGaussSigma**2))
-        bg_gauss_arr = bg_gauss_arr/np.sum(bg_gauss_arr)*self.concGaussFlux
-        return bg_gauss_arr
-        
+    def concGauss_component(self, ref=None):
+        """Generate the concentric Gaussian on the ring's stretched axes."""
+        if ref is None:
+            params = (self.concGaussFlux, self.concGaussSigma, self.phi, self.stretchx, self.stretchy)
+            ref = next((v for v in params if torch.is_tensor(v)), None)
+        if ref is not None:
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            x = torch.exp(-0.5 * (axis / (self.stretchx * self.concGaussSigma))**2)
+            y = torch.exp(-0.5 * (axis / (self.stretchy * self.concGaussSigma))**2)
+            image = torch.outer(y, x)
+        else:
+            x = np.exp(-0.5 * (self.X / (self.stretchx * self.concGaussSigma))**2)
+            y = np.exp(-0.5 * (self.Y / (self.stretchy * self.concGaussSigma))**2)
+            image = np.outer(y, x)
+        return image / image.sum() * self.concGaussFlux
 
     def sky_map(self):
-        """Generates the intensity map of the model
-         
-        Returns:
-            Intensity map of the model
-        """ 
-        tensor_params = [self.I0, self.Rp, self.phi, self.mrblur_sigma,
-                         self.concGaussFlux, self.concGaussSigma, self.stretchx,
-                         self.stretchy, *self.coeff_magnitudes, *self.coeff_phases]
-        if utils._any_tensor(tensor_params):
-            ref = next(value for value in tensor_params if torch.is_tensor(value))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
-            I0, Rp, phi, mrblur_fwhm, concGaussFlux, concGaussSigma, stretchx, stretchy = utils._as_tensors(self.I0, self.Rp, self.phi, self.mrblur_fwhm, self.concGaussFlux, self.concGaussSigma, self.stretchx, self.stretchy, dtype=ref.dtype, device=ref.device)
-            cos_phi = torch.cos(phi)
-            sin_phi = torch.sin(phi)
-            x0 = xx * cos_phi / stretchx + yy * sin_phi / stretchy
-            y0 = -yy * cos_phi / stretchy + xx * sin_phi / stretchx
-            r0 = torch.sqrt(x0**2 + y0**2)
-            phi0 = torch.atan2(y0, x0)
-            arg = 4 * torch.log(torch.tensor(2.0, dtype=ref.dtype, device=ref.device)) * r0 * self.d / mrblur_fwhm**2
-            gauss_blur = 4 * torch.log(torch.tensor(2.0, dtype=ref.dtype, device=ref.device)) * I0 / (mrblur_fwhm**2)
-            gauss_blur = gauss_blur * torch.exp(-4 * torch.log(torch.tensor(2.0, dtype=ref.dtype, device=ref.device)) * (r0**2 + Rp**2) / mrblur_fwhm**2)
-            mring = _modified_bessel_in(0, arg).to(torch.complex64)
-            for m, coeff in enumerate(self.coeffs):
-                k = m + 1
-                coeff_t = torch.as_tensor(coeff, dtype=mring.dtype, device=ref.device)
-                ik = _modified_bessel_in(k, arg)
-                mring = mring + coeff_t * ik * torch.polar(torch.ones_like(phi0), k * phi0) + torch.conj(coeff_t) * ik * torch.polar(torch.ones_like(phi0), -k * phi0)
-            mring_arr = gauss_blur * torch.real(mring)
-            mring_arr = torch.real(mring_arr) / mring_arr.sum() * I0
-            concGaussArr = self.concGauss_component()
-            mring_arr = mring_arr + concGaussArr
-            return mring_arr
-
-        A = 4 * np.log(2) * self.I0 / (self.mrblur_fwhm**2)
-        cos_phi = np.cos(self.phi)
-        sin_phi = np.sin(self.phi)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
-        x0 = xx * cos_phi / self.stretchx + yy * sin_phi / self.stretchy
-        y0 = -yy * cos_phi / self.stretchy + xx * sin_phi / self.stretchx
-        r0 = np.sqrt(x0**2 + y0**2)
-        phi0 = np.arctan2(y0, x0)
-
-        arg = 4 * np.log(2) * r0 * self.d / self.mrblur_fwhm**2
-        gauss_blur = A * np.exp(-4 * np.log(2) * (r0**2 + self.Rp**2) / self.mrblur_fwhm**2)
-
-        mring = sp.iv(0, arg) + 0j
-        for m, coeff in enumerate(self.coeffs):
-            k = m + 1
-            mring += coeff * sp.iv(k, arg) * np.exp(1j * k * phi0)
-            mring += np.conj(coeff) * sp.iv(-k, arg) * np.exp(-1j * k * phi0)
-
-        mring_arr = gauss_blur * np.real(mring)
-
-        mring_arr = np.real(mring_arr)/np.sum(mring_arr)*self.I0
-        concGaussArr = self.concGauss_component()
-        mring_arr = mring_arr + concGaussArr
-
-        return mring_arr
+        """Generate the m-ring and its concentric Gaussian."""
+        params = (self.I0, self.Rp, self.phi, self.mrblur_sigma, self.concGaussFlux,
+                  self.concGaussSigma, self.stretchx, self.stretchy,
+                  *self.coeff_magnitudes, *self.coeff_phases)
+        ref = next((v for v in params if torch.is_tensor(v)), None)
+        return _ring_image(self, ref) + self.concGauss_component(ref)
 
     def sample_vis(self, uv, ttype='analytical'):
         """Samples the visibilities at given (u, v) coordinates.

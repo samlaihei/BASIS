@@ -87,9 +87,8 @@ class xsring(object):
         """
         if utils._any_tensor([self.floor_brightness, self.phi, self.d, self.stretchx, self.stretchy]):
             ref = next(v for v in [self.floor_brightness, self.phi, self.d, self.stretchx, self.stretchy] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            xx, yy = axis[None, :], axis[:, None]
             phi, d, floor_width, floor_brightness, stretchx, stretchy = utils._as_tensors(self.phi, self.d, self.floor_width, self.floor_brightness, self.stretchx, self.stretchy, dtype=ref.dtype, device=ref.device)
             cos_phi = torch.cos(phi+torch.pi/2)
             sin_phi = torch.sin(phi+torch.pi/2)
@@ -102,7 +101,7 @@ class xsring(object):
             return floor_arr
         cos_phi = np.cos(self.phi+np.pi/2)
         sin_phi = np.sin(self.phi+np.pi/2)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
+        xx, yy = self.X[None, :], self.Y[:, None]
         x0 = xx * cos_phi / self.stretchx + yy * sin_phi / self.stretchy
         y0 = -yy * cos_phi / self.stretchy + xx * sin_phi / self.stretchx
         R = np.sqrt((x0 - self.d / np.sqrt(2))**2 + (y0 - self.d / np.sqrt(2))**2)
@@ -118,9 +117,8 @@ class xsring(object):
         """
         if utils._any_tensor([self.bg_gauss_flux, self.bg_gauss_sigma, self.phi, self.stretchx, self.stretchy]):
             ref = next(v for v in [self.bg_gauss_flux, self.bg_gauss_sigma, self.phi, self.stretchx, self.stretchy] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            xx, yy = axis[None, :], axis[:, None]
             phi, bg_flux, bg_sigma, stretchx, stretchy = utils._as_tensors(self.phi, self.bg_gauss_flux, self.bg_gauss_sigma, self.stretchx, self.stretchy, dtype=ref.dtype, device=ref.device)
             cos_phi = torch.cos(phi+torch.pi/2)
             sin_phi = torch.sin(phi+torch.pi/2)
@@ -132,7 +130,7 @@ class xsring(object):
             return bg_gauss_arr
         cos_phi = np.cos(self.phi+np.pi/2)
         sin_phi = np.sin(self.phi+np.pi/2)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
+        xx, yy = self.X[None, :], self.Y[:, None]
         x0 = xx * cos_phi / self.stretchx + yy * sin_phi / self.stretchy
         y0 = -yy * cos_phi / self.stretchy + xx * sin_phi / self.stretchx
         r0 = x0 ** 2 + y0 ** 2
@@ -148,9 +146,8 @@ class xsring(object):
         """
         if utils._any_tensor([self.I0, self.Rp, self.Rn, self.ecn, self.f, self.phi, self.stretchx, self.stretchy, self.bg_gauss_flux, self.bg_gauss_sigma, self.floor_brightness, self.gauss_blur_sigma]):
             ref = next(v for v in [self.I0, self.Rp, self.Rn, self.ecn, self.f, self.phi, self.stretchx, self.stretchy, self.bg_gauss_flux, self.bg_gauss_sigma, self.floor_brightness, self.gauss_blur_sigma] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            xx, yy = axis[None, :], axis[:, None]
             Rp, Rn, I0, f, d, phi = utils._as_tensors(self.Rp, self.Rn, self.I0, self.f, self.d, self.phi, dtype=ref.dtype, device=ref.device)
             stretchx, stretchy = utils._as_tensors(self.stretchx, self.stretchy, dtype=ref.dtype, device=ref.device)
             cos_phi = torch.cos(phi + torch.pi/2)
@@ -169,7 +166,7 @@ class xsring(object):
 
         cos_phi = np.cos(self.phi + np.pi/2)
         sin_phi = np.sin(self.phi + np.pi/2)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
+        xx, yy = self.X[None, :], self.Y[:, None]
         x0 = xx * cos_phi / self.stretchx + yy * sin_phi / self.stretchy
         y0 = -yy * cos_phi / self.stretchy + xx * sin_phi / self.stretchx
         slash_axis = (x0 + y0) / np.sqrt(2)

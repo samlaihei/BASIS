@@ -55,30 +55,26 @@ class point(object):
         """
         if utils._any_tensor([self.I0, self.xoff, self.yoff, self.gauss_blur_sigma]):
             ref = next(v for v in [self.I0, self.xoff, self.yoff, self.gauss_blur_sigma] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
-            xoff, yoff, gauss_blur_sigma, I0 = utils._as_tensors(self.xoff, self.yoff, self.gauss_blur_sigma, self.I0, dtype=ref.dtype, device=ref.device)
-            model = torch.zeros_like(xx)
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            xoff, yoff, sigma, flux = utils._as_tensors(
+                self.xoff, self.yoff, self.gauss_blur_sigma, self.I0, dtype=ref.dtype, device=ref.device)
             if self.gauss_blur_sigma > 0:
-                model += I0 * torch.exp(-((xx-xoff)**2 + (yy-yoff)**2) / (2 * gauss_blur_sigma**2))
-            else:
-                x_idx = torch.argmin(torch.abs(X - xoff))
-                y_idx = torch.argmin(torch.abs(Y - yoff))
-                model[y_idx, x_idx] = I0
-            model = model / model.sum() * I0
+                x = torch.exp(-(axis - xoff)**2 / (2 * sigma**2))
+                y = torch.exp(-(axis - yoff)**2 / (2 * sigma**2))
+                model = torch.outer(y, x)
+                return model / model.sum() * flux
+            model = axis.new_zeros((self.dim, self.dim))
+            model[(axis - yoff).abs().argmin(), (axis - xoff).abs().argmin()] = flux
             return model
-        else:
-            xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
-            model = np.zeros_like(xx)
-            if self.gauss_blur_sigma > 0:
-                model += self.I0 * np.exp(-((xx-self.xoff)**2 + (yy-self.yoff)**2) / (2 * self.gauss_blur_sigma**2))
-            else:
-                x_idx = np.argmin(np.abs(self.X - self.xoff))
-                y_idx = np.argmin(np.abs(self.Y - self.yoff))
-                model[y_idx, x_idx] = self.I0
-            model = model / model.sum() * self.I0
-            return model
+
+        if self.gauss_blur_sigma > 0:
+            x = np.exp(-(self.X - self.xoff)**2 / (2 * self.gauss_blur_sigma**2))
+            y = np.exp(-(self.Y - self.yoff)**2 / (2 * self.gauss_blur_sigma**2))
+            model = np.outer(y, x)
+            return model / model.sum() * self.I0
+        model = np.zeros((self.dim, self.dim))
+        model[np.abs(self.Y - self.yoff).argmin(), np.abs(self.X - self.xoff).argmin()] = self.I0
+        return model
 
     def sample_vis(self, uv, ttype='analytical'):
         """Samples the visibilities at given (u, v) coordinates.

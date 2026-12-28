@@ -69,9 +69,8 @@ class sdisk(object):
         """
         if utils._any_tensor([self.I0, self.Rp, self.xoff, self.yoff, self.f, self.phi, self.gauss_blur_sigma, self.stretchx, self.stretchy]):
             ref = next(v for v in [self.I0, self.Rp, self.xoff, self.yoff, self.f, self.phi, self.gauss_blur_sigma, self.stretchx, self.stretchy] if torch.is_tensor(v))
-            X = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            Y = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
-            xx, yy = torch.meshgrid(X, Y, indexing='xy')
+            axis = torch.linspace(-self.fov/2, self.fov/2, self.dim, dtype=ref.dtype, device=ref.device)
+            xx, yy = axis[None, :], axis[:, None]
             phi = torch.as_tensor(self.phi, dtype=ref.dtype, device=ref.device)
             cos_phi = torch.cos(phi + torch.pi / 2)
             sin_phi = torch.sin(phi + torch.pi / 2)
@@ -88,7 +87,7 @@ class sdisk(object):
 
         cos_phi = np.cos(self.phi+np.pi/2)
         sin_phi = np.sin(self.phi+np.pi/2)
-        xx, yy = np.meshgrid(self.X, self.Y, indexing='xy')
+        xx, yy = self.X[None, :], self.Y[:, None]
         x0 = (xx - self.xoff * self.stretchx) * cos_phi / self.stretchx + (yy - self.yoff * self.stretchy) * sin_phi / self.stretchy
         y0 = -(yy - self.yoff * self.stretchy) * cos_phi / self.stretchy + (xx - self.xoff * self.stretchx) * sin_phi / self.stretchx
         r0 = x0**2 + y0**2
