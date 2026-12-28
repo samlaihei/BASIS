@@ -271,12 +271,11 @@ class xsringauss(object):
             u_rot = uv[0] * cos_term + uv[1] * sin_term
             v_rot = -uv[0] * sin_term + uv[1] * cos_term
             uv_rot = torch.stack([u_rot, v_rot], dim=0)
-            stretch = torch.stack([torch.as_tensor(value, dtype=uv.dtype, device=uv.device)
-                                   for value in (self.stretchx, self.stretchy)])
-            anaVis = vis.stretch_vis(uv_rot, lambda uv: vis.slashed_crescent(uv, (1-self.gq)*self.I0, self.Rp*1e-6/206265, self.Rn*1e-6/206265, -self.ecn, self.f), stretch)
-            anaVis += vis.stretch_vis(uv_rot, lambda uv: vis.circ_gauss(uv, self.bg_gauss_flux, self.bg_gauss_sigma*1e-6/206265, offset=(0,0)), stretch)
-            anaVis += vis.stretch_vis(uv_rot, lambda uv: vis.circ_gauss(uv, self.floor_brightness, self.floor_sigma*1e-6/206265, offset=(-self.d*1e-6/206265,0)), stretch)
-            anaVis += vis.stretch_vis(uv_rot, lambda uv: vis.elliptical_gauss(uv, self.gq*self.I0, self.a*1e-6/206265, self.b*1e-6/206265, torch.pi/2, ((-self.d-self.Rn)*1e-6/206265,0)), stretch)
+            stretched = vis.stretched_uv(uv_rot, self.stretchx, self.stretchy)
+            anaVis = vis.slashed_crescent(stretched, (1-self.gq)*self.I0, self.Rp*1e-6/206265, self.Rn*1e-6/206265, -self.ecn, self.f)
+            anaVis += vis.circ_gauss(stretched, self.bg_gauss_flux, self.bg_gauss_sigma*1e-6/206265, offset=None)
+            anaVis += vis.circ_gauss(stretched, self.floor_brightness, self.floor_sigma*1e-6/206265, offset=(-self.d*1e-6/206265,0))
+            anaVis += vis.elliptical_gauss(stretched, self.gq*self.I0, self.a*1e-6/206265, self.b*1e-6/206265, torch.pi/2, ((-self.d-self.Rn)*1e-6/206265,0))
             anaVis = vis.blur_by_gauss_kernel(uv_rot, anaVis, self.gauss_blur_sigma*1e-6/206265)
         return anaVis
 

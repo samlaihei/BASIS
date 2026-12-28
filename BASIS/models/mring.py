@@ -29,22 +29,46 @@ MODEL_PARAMS = {
     'stretchy': {"value": 1, "limits": (0.5, 2), "fixed": True} # Stretch term for the y-axis (default is 1)
 }
 
-def _bessel_jn(n, x):
-    """Compute J_n(x) for small non-negative integer n using recurrence."""
-    if n == 0:
-        return torch.special.bessel_j0(x)
-    if n == 1:
-        return torch.special.bessel_j1(x)
+def _ring_visibilities(model, stretched):
+    """Evaluate all azimuthal modes with one J0/J1 pair and a single recurrence."""
+    u, v = stretched
+    phi = vis._to_like(model.phi, u)
+    c, s = torch.cos(phi), torch.sin(phi)
+    u_rot, v_rot = u * c + v * s, u * s - v * c
+    rho = torch.sqrt(u_rot.square() + v_rot.square())
+    x = vis._to_like(np.pi * model.d * 1e-6 / 206265., u) * rho
+    # The forward recurrence amplifies roundoff on short baselines.
+    # Evaluate it in double precision and use the small-x series near zero.
+    if len(model.coeffs) > 1:
+        x = x.double()
+    previous = torch.special.bessel_j0(x)
+    result = previous.to(torch.complex64)
+    coeffs = torch.as_tensor(model.coeffs, dtype=result.dtype, device=u.device)
+    if coeffs.numel():
+        current = torch.special.bessel_j1(x)
+        angle = torch.atan2(v_rot, u_rot)
+        step = torch.polar(torch.ones_like(angle), angle).to(result.dtype)
+        power = step
+        if len(coeffs) > 1:
+            small = x.abs() < 0.05
+            safe = torch.where(small, 1., x)
+            leading = x / 2
+            quarter_square = leading.square()
+        for k, coeff in enumerate(coeffs, 1):
+            if k > 1:
+                following = (2 * (k - 1) / safe) * current - previous
+                # J_k(x) = (x/2)^k / k! * (1 - x²/(4(k+1)) + O(x⁴)).
+                leading = leading * x / (2 * k)
+                series = leading * (1 - quarter_square / (k + 1))
+                previous, current = current, torch.where(small, series, following)
+                power = power * step
+            # The negative mode is the conjugate of the positive mode.
+            harmonic = 2 * (coeff * power).real
+            result = result + ((-1j)**k * current.to(rho.dtype)) * harmonic
 
-    j_nm1 = torch.special.bessel_j0(x)
-    j_n = torch.special.bessel_j1(x)
-    safe_x = torch.where(x == 0, torch.ones_like(x), x)
-    for k in range(1, n):
-        j_np1 = (2.0 * k / safe_x) * j_n - j_nm1
-        if (k + 1) % 2 == 1:
-            j_np1 = torch.where(x == 0, torch.zeros_like(j_np1), j_np1)
-        j_nm1, j_n = j_n, j_np1
-    return j_n
+    scale = vis._to_like(np.pi * model.mrblur_fwhm * 1e-6 / 206265., u)
+    blur = torch.exp(-(scale * rho).square() / (4 * np.log(2.)))
+    return result * model.I0 * blur
 
 
 def _scaled_modes(arg, count):
@@ -221,50 +245,7 @@ class mring(object):
         if transform is not None:
             return transform(self.sky_map(), uv, xfov=self.fov, yfov=self.fov)
 
-        else:
-            uv = torch.as_tensor(uv)
-            if uv.ndim != 2 or (uv.shape[0] != 2 and uv.shape[1] != 2):
-                raise ValueError("uv must have shape (2, N) or (N, 2).")
-            if uv.shape[0] != 2:
-                uv = uv.transpose(0, 1)
-
-            phi = torch.as_tensor(self.phi, dtype=uv.dtype, device=uv.device)
-            stretchx = torch.as_tensor(self.stretchx, dtype=uv.dtype, device=uv.device)
-            stretchy = torch.as_tensor(self.stretchy, dtype=uv.dtype, device=uv.device)
-            cos_phi = torch.cos(phi)
-            sin_phi = torch.sin(phi)
-            u_rot = stretchx * uv[0] * cos_phi + stretchy * uv[1] * sin_phi
-            v_rot = stretchx * uv[0] * sin_phi - stretchy * uv[1] * cos_phi
-            rho_uv = torch.sqrt(u_rot**2 + v_rot**2)
-            phi_uv = torch.atan2(v_rot, u_rot)
-            x_scale = torch.as_tensor(np.pi * self.d * 1e-6 / 206265.0, dtype=uv.dtype, device=uv.device)
-            x = x_scale * rho_uv
-
-            anaVis = _bessel_jn(0, x).to(torch.complex64)
-            coeffs = torch.as_tensor(self.coeffs, dtype=anaVis.dtype, device=uv.device)
-            n_coeff = int(coeffs.numel())
-            if n_coeff > 0:
-                j_cache = [_bessel_jn(k, x) for k in range(n_coeff + 1)]
-                ones = torch.ones_like(phi_uv)
-                e_pos_base = torch.polar(ones, phi_uv).to(anaVis.dtype)
-                e_neg_base = torch.conj(e_pos_base)
-                e_pos_k = torch.ones_like(phi_uv, dtype=anaVis.dtype)
-                e_neg_k = torch.ones_like(phi_uv, dtype=anaVis.dtype)
-                fourier_phase = torch.tensor(1 + 0j, dtype=anaVis.dtype, device=uv.device)
-                quarter_turn = torch.tensor(-1j, dtype=anaVis.dtype, device=uv.device)
-
-                for idx in range(n_coeff):
-                    e_pos_k = e_pos_k * e_pos_base
-                    e_neg_k = e_neg_k * e_neg_base
-                    fourier_phase = fourier_phase * quarter_turn
-                    coeff_t = coeffs[idx]
-                    j_pos = j_cache[idx + 1]
-                    anaVis = anaVis + fourier_phase * j_pos * (
-                        coeff_t * e_pos_k + torch.conj(coeff_t) * e_neg_k
-                    )
-
-            blur_scale = torch.as_tensor(np.pi * self.mrblur_fwhm * 1e-6 / 206265.0, dtype=uv.dtype, device=uv.device)
-            log2 = uv.new_tensor(np.log(2.0))
-            blur = torch.exp(-((blur_scale * rho_uv) ** 2) / (4 * log2))
-            anaVis = anaVis * self.I0 * blur
-            return anaVis
+        uv = torch.as_tensor(uv)
+        if uv.ndim != 2:
+            raise ValueError("uv must have shape (2, N) or (N, 2).")
+        return _ring_visibilities(self, vis.stretched_uv(uv, self.stretchx, self.stretchy))

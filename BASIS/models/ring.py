@@ -94,8 +94,7 @@ class ring(object):
         u_rot = uv[0] * cos_term + uv[1] * sin_term
         v_rot = -uv[0] * sin_term + uv[1] * cos_term
         uv_rot = torch.stack([u_rot, v_rot], dim=0)
-        stretch = torch.stack([torch.as_tensor(value, dtype=uv.dtype, device=uv.device)
-                                   for value in (self.stretchx, self.stretchy)])
+        stretched = vis.stretched_uv(uv_rot, self.stretchx, self.stretchy)
 
         # Ring = outer disk - inner disk, with constant surface brightness and total flux I0
         denom = (self.Rp**2 - self.Rn**2)
@@ -103,16 +102,8 @@ class ring(object):
         inner_flux = self.I0 * (self.Rn**2 / denom)
         uas2rad = 1e-6 / 206265
 
-        anaVis = vis.stretch_vis(
-            uv_rot,
-            lambda uv_: vis.disk(uv_, outer_flux, self.Rp * uas2rad, offset=(0, 0)),
-            stretch
-        )
-        anaVis -= vis.stretch_vis(
-            uv_rot,
-            lambda uv_: vis.disk(uv_, inner_flux, self.Rn * uas2rad, offset=(0, 0)),
-            stretch
-        )
+        anaVis = vis.disk(stretched, outer_flux, self.Rp * uas2rad, offset=None)
+        anaVis -= vis.disk(stretched, inner_flux, self.Rn * uas2rad, offset=None)
         anaVis = vis.blur_by_gauss_kernel(uv_rot, anaVis, self.gauss_blur_sigma * uas2rad)
         return anaVis
 

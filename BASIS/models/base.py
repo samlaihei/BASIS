@@ -388,15 +388,17 @@ class BaseModel(object):
             uv_rows = uv_t.T if uv_t.shape[0] == 2 else uv_t
             return transform(self.sky_map(), uv_rows, xfov=self.fov, yfov=self.fov)
         else:
-            avis = torch.zeros(nvis, dtype=torch.complex64, device=uv_t.device)
+            avis = None
             for model_instance in self._components():
-                mvis = torch.as_tensor(model_instance.sample_vis(uv, ttype=ttype), device=uv_t.device)
-                mvis = mvis.reshape(-1).to(avis.dtype)
+                mvis = torch.as_tensor(model_instance.sample_vis(uv_t, ttype=ttype), device=uv_t.device)
+                mvis = mvis.reshape(-1).to(torch.complex64)
                 if mvis.numel() != nvis:
                     raise ValueError(
                         f"Model {type(model_instance).__name__} returned {mvis.numel()} visibilities, expected {nvis}."
                     )
-                avis = avis + mvis
+                avis = mvis if avis is None else avis + mvis
+            if avis is None:
+                return torch.zeros(nvis, dtype=torch.complex64, device=uv_t.device)
             return avis
 
     def sample_vis_batch(self, uv, parameters, ttype="analytical"):

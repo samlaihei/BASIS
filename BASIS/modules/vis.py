@@ -1,3 +1,5 @@
+from math import factorial
+
 import torch
 
 
@@ -21,18 +23,13 @@ def _to_like(value, ref):
 
 
 def _phase(u, v, offset, sign=1.0):
+    if offset is None:
+        return 1.0 + 0j
     dx = _to_like(offset[0], u)
     dy = _to_like(offset[1], u)
     angle = sign * 2 * torch.pi * (u * dx + v * dy)
     return torch.polar(torch.ones_like(angle), angle)
 
-
-def _j2(x):
-    j0 = torch.special.bessel_j0(x)
-    j1 = torch.special.bessel_j1(x)
-    safe_x = torch.where(x == 0, torch.ones_like(x), x)
-    j2 = 2 * j1 / safe_x - j0
-    return torch.where(x == 0, torch.zeros_like(x), j2)
 
 def point(uv, flux, offset):
     """Generate the visibility function for a point source.
@@ -112,8 +109,9 @@ def elliptical_gauss(uv, flux, sigma_x, sigma_y, pa, offset):
     sigma_x = _to_like(sigma_x, u)
     sigma_y = _to_like(sigma_y, u)
     pa = _to_like(pa, u)
-    u_rot = u * torch.cos(pa) + v * torch.sin(pa)
-    v_rot = -u * torch.sin(pa) + v * torch.cos(pa)
+    c, s = torch.cos(pa), torch.sin(pa)
+    u_rot = u * c + v * s
+    v_rot = -u * s + v * c
     r_uv = torch.sqrt((sigma_x * u_rot) ** 2 + (sigma_y * v_rot) ** 2)
     phase = _phase(u, v, offset, sign=1.0)
     vis = flux * torch.exp(-2 * (torch.pi * r_uv) ** 2) * phase
@@ -198,14 +196,20 @@ def disk_deriv(u, r_uv, R):
     r_uv = torch.as_tensor(r_uv, dtype=u.dtype, device=u.device)
     R = _to_like(R, u)
 
-    x = 2 * torch.pi * R * r_uv
+    safe_r = torch.where(r_uv == 0, 1., r_uv)
+    return _disk_terms(u, r_uv, safe_r, R)[1]
+
+
+def _disk_terms(u, r_uv, safe_r, radius):
+    """Share the Bessel functions between a disk and its brightness gradient."""
+    x = 2 * torch.pi * radius * r_uv
     j0 = torch.special.bessel_j0(x)
     j1 = torch.special.bessel_j1(x)
-    j2 = _j2(x)
+    j2 = 2 * j1 / torch.where(x == 0, 1., x) - j0
+    disk_vis = torch.where(r_uv == 0, torch.pi * radius**2, radius * j1 / safe_r)
+    deriv = radius * u * safe_r.pow(-2) * (torch.pi * radius * (j0 - j2) - j1 / safe_r)
+    return disk_vis, torch.where(r_uv == 0, 0., deriv)
 
-    safe_r = torch.where(r_uv == 0, torch.ones_like(r_uv), r_uv)
-    deriv = R * u * safe_r.pow(-2) * (torch.pi * R * (j0 - j2) - j1 / safe_r)
-    return torch.where(r_uv == 0, torch.zeros_like(deriv), deriv)
 
 def slashed_disk(uv, flux, R_out, fading, offset):
     """Generate the visibility function for a slashed disk source.
@@ -234,12 +238,8 @@ def slashed_disk(uv, flux, R_out, fading, offset):
     r_uv = torch.sqrt(u**2 + v**2)
     phase = _phase(u, v, offset, sign=1.0)
 
-    x_out = 2 * torch.pi * R_out * r_uv
-    safe_r = torch.where(r_uv == 0, torch.ones_like(r_uv), r_uv)
-    disk_vis = R_out * torch.special.bessel_j1(x_out) / safe_r
-    disk_vis = torch.where(r_uv == 0, torch.pi * R_out**2, disk_vis)
-
-    ddisk = disk_deriv(u, r_uv, R_out)
+    safe_r = torch.where(r_uv == 0, 1., r_uv)
+    disk_vis, ddisk = _disk_terms(u, r_uv, safe_r, R_out)
     h = 2 * flux / (torch.pi * R_out**2 * (1 + f))
     h0 = f * h
     xi = (h+h0) / 2
@@ -291,17 +291,9 @@ def slashed_crescent(uv, flux, R_out, R_in, eccentricity, fading):
     xi = (h+h0)/2
     eta = (h-h0)/2
 
-    x_out = 2 * torch.pi * R_out * r_uv
-    x_in = 2 * torch.pi * R_in * r_uv
-    safe_r = torch.where(r_uv == 0, torch.ones_like(r_uv), r_uv)
-    disk_out = R_out * torch.special.bessel_j1(x_out) / safe_r
-    disk_in = R_in * torch.special.bessel_j1(x_in) / safe_r
-    disk_out = torch.where(r_uv == 0, torch.pi * R_out**2, disk_out)
-    disk_in = torch.where(r_uv == 0, torch.pi * R_in**2, disk_in)
-
-
-    ddisk_out = disk_deriv(u, r_uv, R_out) 
-    ddisk_in = disk_deriv(u, r_uv, R_in) 
+    safe_r = torch.where(r_uv == 0, 1., r_uv)
+    disk_out, ddisk_out = _disk_terms(u, r_uv, safe_r, R_out)
+    disk_in, ddisk_in = _disk_terms(u, r_uv, safe_r, R_in)
 
     vis_out = xi * disk_out + 1j * eta / (2 * torch.pi) * ddisk_out / R_out
     vis_in = (xi - eta * d / R_out) * disk_in + 1j * eta / (2 * torch.pi) * ddisk_in / R_out
@@ -329,6 +321,8 @@ def blur_by_gauss_kernel(uv, vis, sigma):
     """
     u, v = _split_uv(uv)
     vis = torch.as_tensor(vis, device=u.device)
+    if isinstance(sigma, (int, float)) and sigma <= 0:
+        return vis
     sigma = torch.clamp_min(_to_like(sigma, u), 0)
     r_uv = torch.sqrt(u**2 + v**2)
     kernel = torch.exp(-2 * (torch.pi * sigma * r_uv) ** 2)
@@ -352,14 +346,13 @@ def stretch_vis(uv, vis_fun, stretch):
     vis_stretched : array_like
         The stretched visibilities.
     """
+    return vis_fun(torch.stack(stretched_uv(uv, *stretch), dim=-1))
+
+
+def stretched_uv(uv, stretchx, stretchy):
+    """Return separate axes so multiple components can reuse one stretched track."""
     u, v = _split_uv(uv)
-    vis = torch.as_tensor(vis_fun(uv), device=u.device)
-    stretch_a, stretch_b = stretch
-    u_stretched = u * stretch_a
-    v_stretched = v * stretch_b
-    uv_stretched = torch.stack((u_stretched, v_stretched), dim=-1)
-    vis_stretched = vis_fun(uv_stretched)
-    return vis_stretched
+    return u * _to_like(stretchx, u), v * _to_like(stretchy, v)
 
 def fourier_transform(ttype):
     """Resolve a sampling method. Analytical sampling needs no raster transform."""
@@ -494,6 +487,18 @@ def FFT(data, uv, xfov=225, yfov=225):
     return torch.cat(blocks, dim=-1).reshape(out_shape)
 
 
+def _bicubic_coefficients():
+    """Even Taylor coefficients of the Fourier transform of Keys' cubic."""
+    pieces = ((0, 1, (1, 0, -2.25, 1.25)), (1, 2, (3, -6, 3.75, -0.75)))
+    for k in range(16):
+        moment = sum(c * (hi**(n + 2*k + 1) - lo**(n + 2*k + 1)) / (n + 2*k + 1)
+                     for lo, hi, coeffs in pieces for n, c in enumerate(coeffs))
+        yield 2 * (-1)**k * moment / factorial(2*k)
+
+
+_BICUBIC_COEFFICIENTS = tuple(_bicubic_coefficients())
+
+
 def _interpolation_kernel_ft(frequency, mode):
     """Fourier transform of PyTorch's unit-spaced interpolation kernels.
 
@@ -503,8 +508,8 @@ def _interpolation_kernel_ft(frequency, mode):
     """
     if torch.is_tensor(mode):
         # Numerical interpolation order can differ between vmap parameter rows.
-        nearest = _interpolation_kernel_ft(frequency, 'nearest')
-        linear = _interpolation_kernel_ft(frequency, 'bilinear')
+        nearest = torch.sinc(frequency)
+        linear = nearest.square()
         cubic = _interpolation_kernel_ft(frequency, 'bicubic')
         return torch.where(mode <= 0.5, nearest, torch.where(mode <= 1.5, linear, cubic))
     if mode == 'nearest':
@@ -516,25 +521,16 @@ def _interpolation_kernel_ft(frequency, mode):
 
     w = 2 * torch.pi * frequency
     small = w.abs() < 2
-    ws = torch.where(small, w, torch.zeros_like(w))
-    wh = torch.where(small, torch.full_like(w, 2), w)
-    series = torch.zeros_like(w)
-    exact = torch.zeros_like(w)
-    for lo, hi, coeffs in ((0, 1, (1, 0, -2.25, 1.25)),
-                           (1, 2, (3, -6, 3.75, -0.75))):
-        term = torch.ones_like(w)
-        for k in range(24):
-            moment = sum(c * (hi**(n + 2*k + 1) - lo**(n + 2*k + 1))
-                         / (n + 2*k + 1) for n, c in enumerate(coeffs))
-            series = series + 2 * moment * term
-            term = term * (-ws.square()) / ((2*k + 1) * (2*k + 2))
-        ea, eb = torch.exp(1j * wh * lo), torch.exp(1j * wh * hi)
-        integral = (eb - ea) / (1j * wh)
-        polynomial = coeffs[0] * integral
-        for n in range(1, 4):
-            integral = (hi**n * eb - lo**n * ea - n * integral) / (1j * wh)
-            polynomial = polynomial + coeffs[n] * integral
-        exact = exact + 2 * polynomial.real
+    # Horner evaluation avoids recomputing the polynomial moments per track.
+    z = torch.where(small, w, 0.).square()
+    series = _BICUBIC_COEFFICIENTS[-1]
+    for coefficient in reversed(_BICUBIC_COEFFICIENTS[:-1]):
+        series = series * z + coefficient
+
+    # Combine the two cubic pieces analytically away from the origin.
+    wh = torch.where(small, 2., w)
+    exact = (3 * wh * torch.sin(2 * wh) + 15 - 24 * torch.cos(wh)
+             + 9 * torch.cos(2 * wh)) / wh.square().square()
     return torch.where(small, series, exact)
 
 
@@ -562,7 +558,7 @@ def pixelgrid(uv, pixels, flux, spacing, centers, mode='bicubic', sigma=0, valid
         raise ValueError("Pixelgrid has non-positive total flux.")
     px = torch.exp(-2j * torch.pi * u[..., None] * centers)
     py = torch.exp(-2j * torch.pi * v[..., None] * centers)
-    weighted = torch.einsum('...y,yx,...x->...', py, pixels.to(px.dtype), px)
+    weighted = ((py @ pixels.to(px.dtype)) * px).sum(-1)
     kernel = _interpolation_kernel_ft(u * spacing, mode) * _interpolation_kernel_ft(v * spacing, mode)
     sigma = _to_like(sigma, u)
     blur = torch.exp(-2 * torch.pi**2 * sigma.square() * (u.square() + v.square()))

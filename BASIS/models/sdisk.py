@@ -132,11 +132,10 @@ class sdisk(object):
             v_rot = -uv[0] * sin_phi + uv[1] * cos_phi
             uv_rot = torch.stack([u_rot, v_rot], dim=0)
 
-            xoff = self.xoff * torch.cos(-phi) + self.yoff * torch.sin(-phi)
-            yoff = -self.xoff * torch.sin(-phi) + self.yoff * torch.cos(-phi)
-            stretch = torch.stack([torch.as_tensor(value, dtype=uv.dtype, device=uv.device)
-                                   for value in (self.stretchx, self.stretchy)])
-            anaVis = vis.stretch_vis(uv_rot, lambda uv: vis.slashed_disk(uv, self.I0, self.Rp*1e-6/206265, 1-self.f, [-xoff*1e-6/206265, -yoff*1e-6/206265]), stretch)
+            xoff = self.xoff * cos_phi - self.yoff * sin_phi
+            yoff = self.xoff * sin_phi + self.yoff * cos_phi
+            stretched = vis.stretched_uv(uv_rot, self.stretchx, self.stretchy)
+            anaVis = vis.slashed_disk(stretched, self.I0, self.Rp*1e-6/206265, 1-self.f, [-xoff*1e-6/206265, -yoff*1e-6/206265])
             anaVis = vis.blur_by_gauss_kernel(uv_rot, anaVis, self.gauss_blur_sigma*1e-6/206265)
         return anaVis
 
