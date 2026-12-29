@@ -4,7 +4,7 @@ Bayesian Analytical Shape Inference Software (BASIS) is a lightweight Python too
 
 It provides:
 
-- Geometric source models with analytic or direct visibility sampling.
+- Geometric source models with analytic, DFT or FFT visibility sampling.
 - Bilby-compatible likelihoods for visibility and closure-based data terms.
 - Utilities for image-domain ring diagnostics and morphology measurements.
 - Optional torch-backed computation.
@@ -23,12 +23,12 @@ Implemented model families include:
 - xsringauss
 - mring
 - mgring
-- pixelgrid
+- raster
 
-Dynamic aliases are supported for mring, mgring, and pixelgrid:
+Dynamic aliases are supported for mring, mgring, and raster:
 
 - mringN or mgringN for N Fourier-like ring coefficients, for example mring3.
-- pixelgridN for an N x N coarse grid, for example pixelgrid8.
+- rasterN for an N × N grid of spline weights, for example raster8.
 
 ### Likelihoods
 

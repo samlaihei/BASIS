@@ -44,7 +44,9 @@ class ModelOptimisation():
                     if param_fixed[key]:
                         ng_params.append(ng.p.Constant(init_param))
                         continue
-            ng_params.append(ng.p.Scalar(init=init_param, lower=lower, upper=upper))
+            ng_params.append(ng.p.Scalar(init=init_param,
+                                         lower=lower if np.isfinite(lower) else None,
+                                         upper=upper if np.isfinite(upper) else None))
         ng_parameterisation = ng.p.Instrumentation(*ng_params)
         self.ng_parameterisation = ng_parameterisation
         return ng_parameterisation

@@ -35,7 +35,8 @@ def _ring_visibilities(model, stretched):
     phi = vis._to_like(model.phi, u)
     c, s = torch.cos(phi), torch.sin(phi)
     u_rot, v_rot = u * c + v * s, u * s - v * c
-    rho = torch.sqrt(u_rot.square() + v_rot.square())
+    centre = (u_rot == 0) & (v_rot == 0)
+    rho = torch.sqrt((u_rot.square() + v_rot.square()).masked_fill(centre, 1)).masked_fill(centre, 0)
     x = vis._to_like(np.pi * model.d * 1e-6 / 206265., u) * rho
     # The forward recurrence amplifies roundoff on short baselines.
     # Evaluate it in double precision and use the small-x series near zero.
@@ -46,7 +47,7 @@ def _ring_visibilities(model, stretched):
     coeffs = torch.as_tensor(model.coeffs, dtype=result.dtype, device=u.device)
     if coeffs.numel():
         current = torch.special.bessel_j1(x)
-        angle = torch.atan2(v_rot, u_rot)
+        angle = torch.atan2(v_rot, u_rot.masked_fill(centre, 1))
         step = torch.polar(torch.ones_like(angle), angle).to(result.dtype)
         power = step
         if len(coeffs) > 1:

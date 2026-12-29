@@ -18,21 +18,21 @@ from BASIS.models import (
     sdisk,
     mring,
     mgring,
-    pixelgrid,
+    raster,
 )
 from BASIS.modules import vis
 
 
 MODEL_LIST = {'point': point.point, 'disk':disk.disk, 'gauss':gauss.gauss, 'sdisk':sdisk.sdisk,
               'ring':ring.ring, 'xsring':xsring.xsring, 'xsringauss':xsringauss.xsringauss,
-            'mring': mring.mring, 'mgring': mgring.mgring, 'pixelgrid': pixelgrid.pixelgrid}
+            'mring': mring.mring, 'mgring': mgring.mgring, 'raster': raster.raster}
 MODEL_PARAMS = {'point': point.MODEL_PARAMS, 'disk': disk.MODEL_PARAMS, 'gauss': gauss.MODEL_PARAMS, 'ring': ring.MODEL_PARAMS, 'sdisk': sdisk.MODEL_PARAMS,
                    'xsring': xsring.MODEL_PARAMS, 'xsringauss': xsringauss.MODEL_PARAMS, 
-                'mring': mring.MODEL_PARAMS, 'mgring': mgring.MODEL_PARAMS, 'pixelgrid': pixelgrid.MODEL_PARAMS}
+                'mring': mring.MODEL_PARAMS, 'mgring': mgring.MODEL_PARAMS, 'raster': raster.MODEL_PARAMS}
 
 
 def _resolve_model_name(model_name):
-    """Resolve model aliases such as mringN or pixelgridN to a concrete model key."""
+    """Resolve model aliases such as mringN or rasterN to a concrete model key."""
     if model_name in MODEL_LIST:
         return model_name
 
@@ -43,20 +43,20 @@ def _resolve_model_name(model_name):
             raise ValueError("mring coefficient count must be >= 1.")
         return match.group(1)
 
-    match = re.fullmatch(r"pixelgrid(\d+)", model_name)
+    match = re.fullmatch(r"raster(\d+)", model_name)
     if match:
         ngrid = int(match.group(1))
-        if ngrid < 1:
-            raise ValueError("pixelgrid dimension must be >= 1.")
-        return 'pixelgrid'
+        if ngrid < 2:
+            raise ValueError('Raster dimension must be >= 2.')
+        return 'raster'
 
     raise ValueError(f"Model {model_name} is not recognized.")
 
 def _params_for_model(model_name):
-    """Return required parameters for a model, including dynamic mringN coefficients."""
+    """Return required parameters for a model, including dynamic ring and raster coefficients."""
     resolved = _resolve_model_name(model_name)
 
-    if resolved not in ['mring', 'mgring', 'pixelgrid']:
+    if resolved not in ['mring', 'mgring', 'raster']:
         return MODEL_PARAMS[resolved].keys()
 
     if resolved == 'mring' or resolved == 'mgring':
@@ -77,26 +77,15 @@ def _params_for_model(model_name):
                             for param in (f"mrcoeff{i+1}", f"mrcoeff{i+1}_phase")]
         return base_params + coeff_params
 
-    match = re.fullmatch(r"pixelgrid(\d+)", model_name)
-    if match:
-        ngrid = int(match.group(1))
-    else:
-        # Keep legacy behaviour for plain "pixelgrid".
-        npix = len([p for p in MODEL_PARAMS['pixelgrid'].keys() if p.startswith('pix')])
-        ngrid = int(np.sqrt(npix))
-        if ngrid < 1:
-            ngrid = 1
-
-    base_params = [p for p in MODEL_PARAMS['pixelgrid'].keys() if not p.startswith('pix')]
-    coeff_params = [f"pix{i+1}" for i in range(ngrid * ngrid)]
-    return base_params + coeff_params
+    n = int(model_name[len('raster'):] or raster.DEFAULT_GRID_N)
+    return [*raster.MODEL_PARAMS, *(f'z{i}' for i in range(1, n*n))]
 
 
 def _defaults_for_param(model_name, param):
-    """Return defaults entry, using shared defaults for dynamic mrcoeffN parameters."""
+    """Return defaults entry, using shared defaults for dynamic coefficients."""
     resolved = _resolve_model_name(model_name)
     
-    if resolved not in ['mring', 'mgring', 'pixelgrid']:
+    if resolved not in ['mring', 'mgring', 'raster']:
         return MODEL_PARAMS[resolved][param]
 
     if resolved == 'mring':
@@ -117,10 +106,10 @@ def _defaults_for_param(model_name, param):
             return MODEL_PARAMS['mgring']['mrcoeff1_phase']
         raise KeyError(f"No defaults configured for parameter {param}.")
 
-    if param in MODEL_PARAMS['pixelgrid']:
-        return MODEL_PARAMS['pixelgrid'][param]
-    if re.fullmatch(r"pix\d+", param):
-        return MODEL_PARAMS['pixelgrid']['pix1']
+    if param in MODEL_PARAMS['raster']:
+        return MODEL_PARAMS['raster'][param]
+    if re.fullmatch(r"z\d+", param):
+        return raster.LATENT_PARAM
     raise KeyError(f"No defaults configured for parameter {param}.")
     
     # raise KeyError(f"No defaults configured for parameter {param}.")
@@ -150,6 +139,7 @@ class BaseModel(object):
         self.params = {}
         self.param_limits = {}
         self.param_fixed = {}
+        self.normal_params = set()
 
         if isinstance(randomise_params, bool):
             randomise_params = [randomise_params] * len(model_list)
@@ -160,20 +150,16 @@ class BaseModel(object):
         self.Y = np.linspace(-self.fov/2, self.fov/2, self.dim)
 
         for ind, model_name in enumerate(self.model_list):
-            required_params = _params_for_model(model_name)
-            for param in required_params:
-                if randomise_params[ind]:
-                    low, high = _defaults_for_param(model_name, param)['limits']
-                    fixed = _defaults_for_param(model_name, param)['fixed']
-                    if not fixed:
-                        self.params[f"{ind}_{param}"] = np.random.uniform(low, high)
-                    else:
-                        self.params[f"{ind}_{param}"] = _defaults_for_param(model_name, param)['value']
-                else:
-                    self.params[f"{ind}_{param}"] = _defaults_for_param(model_name, param)['value']
-                self.param_limits[f"{ind}_{param}"] = _defaults_for_param(model_name, param)['limits']
-                self.param_fixed[f"{ind}_{param}"] = _defaults_for_param(model_name, param)['fixed']
-        
+            for param in _params_for_model(model_name):
+                key = f"{ind}_{param}"
+                spec = _defaults_for_param(model_name, param)
+                self.param_limits[key] = spec['limits']
+                self.param_fixed[key] = spec['fixed']
+                if spec.get('prior') == 'normal':
+                    self.normal_params.add(key)
+                self.params[key] = (self._draw_param(key) if randomise_params[ind]
+                                    and not spec['fixed'] else spec['value'])
+
         if params is not None:
             # check if all required params are there, more params can be provided
             if set(self.params) not in [set(params.keys()), set(params.keys()).intersection(set(self.params))]:
@@ -204,7 +190,9 @@ class BaseModel(object):
         for key in self.params.keys():
             if key in data:
                 self.params[key] = data[key]['value']
-                self.param_limits[key] = (data[key]['limit_low'], data[key]['limit_high'])
+                low, high = data[key]['limit_low'], data[key]['limit_high']
+                self.param_limits[key] = (-np.inf if low is None else low,
+                                          np.inf if high is None else high)
                 self.param_fixed[key] = data[key]['fixed']
                 # print(f"Updated parameter {key}: value={self.params[key]}, limits={self.param_limits[key]}, fixed={self.param_fixed[key]}")
             else:
@@ -223,8 +211,8 @@ class BaseModel(object):
         for key in self.params.keys():
             data[key] = {
                 'value': self.params[key],
-                'limit_low': self.param_limits[key][0],
-                'limit_high': self.param_limits[key][1],
+                'limit_low': self.param_limits[key][0] if np.isfinite(self.param_limits[key][0]) else None,
+                'limit_high': self.param_limits[key][1] if np.isfinite(self.param_limits[key][1]) else None,
                 'fixed': self.param_fixed[key]
             }
         with open(filepath, 'w') as f:
@@ -259,6 +247,11 @@ class BaseModel(object):
         return
 
 
+    def _draw_param(self, key):
+        if key in self.normal_params:
+            return np.random.normal()
+        return np.random.uniform(*self.param_limits[key])
+
     def randomise_params(self, random_seed=None):
         """Randomizes parameters within their limits.
 
@@ -270,8 +263,7 @@ class BaseModel(object):
 
         for key in self.params.keys():
             if not self.param_fixed[key]:
-                low, high = self.param_limits[key]
-                self.params[key] = np.random.uniform(low, high)
+                self.params[key] = self._draw_param(key)
 
     def num_params(self):
         """Returns the number of parameters in the model."""
@@ -309,14 +301,22 @@ class BaseModel(object):
         for i, key in enumerate(self.params.keys()):
             low, high = self.param_limits[key]
             value = new_params[i]
-            if normalised:
+            if normalised and key in self.normal_params:
+                if not 0 < value < 1:
+                    raise ValueError(f"Normal quantile for {key} must be strictly between 0 and 1.")
+                if torch.is_tensor(value):
+                    value = torch.special.ndtri(value)
+                else:
+                    from statistics import NormalDist
+                    value = NormalDist().inv_cdf(value)
+            elif normalised:
                 value = low + value * (high - low)
 
             if torch.is_tensor(value):
-                if torch.any(value < low) or torch.any(value > high):
+                if not torch.isfinite(value).all() or torch.any(value < low) or torch.any(value > high):
                     raise ValueError(f"Parameter {key} value {value} is out of bounds ({low}, {high}).")
             else:
-                if not (low <= value <= high):
+                if not np.isfinite(value) or not (low <= value <= high):
                     raise ValueError(f"Parameter {key} value {value} is out of bounds ({low}, {high}).")
 
             self.params[key] = value
@@ -338,8 +338,6 @@ class BaseModel(object):
 
         for factory, keys in self._component_specs:
             params = {name: self.params[key] for key, name in keys}
-            if factory is pixelgrid.pixelgrid and getattr(self, '_batch_validation_done', False):
-                params['validate_flux'] = False
             yield factory(dim=self.dim, fov=self.fov, **params)
 
     def sky_map(self, params=None):
@@ -430,11 +428,6 @@ class BaseModel(object):
         columns = {key: torch.stack([torch.as_tensor(row[key], dtype=dtype, device=ref.device)
                                      for row in parameters]) for key in keys}
         dimensions = {key: 0 for key in keys}
-        for index, name in enumerate(self.model_list):
-            if _resolve_model_name(name) == 'pixelgrid':
-                pixel_keys = [key for key in keys if re.fullmatch(f'{index}_pix[0-9]+', key)]
-                if torch.any(torch.stack([columns[key] for key in pixel_keys]).sum(0) <= 0):
-                    raise ValueError('Pixelgrid has non-positive total flux.')
         uv = torch.as_tensor(uv, device=ref.device)
         # Reuse the scalar analytical implementation under a functional batch
         # transform, on a local model object so no BatchedTensor escapes in state.
@@ -442,7 +435,6 @@ class BaseModel(object):
             model = object.__new__(BaseModel)
             model.__dict__ = self.__dict__.copy()
             model.params = values
-            model._batch_validation_done = True
             return BaseModel.sample_vis(model, uv)
         return torch.vmap(evaluate, in_dims=(dimensions,))(columns)
 

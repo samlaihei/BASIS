@@ -71,7 +71,7 @@ class OrderedUniform(bilby.core.prior.Prior):
 def order_interchangeable_priors(model, priors, parameter=None):
     """Return ConditionalPriorDict and ordered key groups, leaving inputs unchanged.
 
-    Only identical Uniform/DeltaFunction component priors are supported; differing
+    Only identical Uniform/Gaussian/DeltaFunction component priors are supported; differing
     or custom priors are conservatively left alone. Flux (I0) is ordered
     descending, so the lowest-index component is brightest. If flux is fixed,
     fall back to an ascending free size/position coordinate. Explicit non-flux
@@ -87,7 +87,8 @@ def order_interchangeable_priors(model, priors, parameter=None):
             signature = []
             for suffix in suffixes:
                 prior = priors[f'{index}_{suffix}']
-                if type(prior) not in (bilby.core.prior.Uniform, bilby.core.prior.DeltaFunction):
+                if type(prior) not in (bilby.core.prior.Uniform, bilby.core.prior.Gaussian,
+                                       bilby.core.prior.DeltaFunction):
                     break
                 fields = prior.get_instantiation_dict()
                 signature.append((type(prior), {k: v for k, v in fields.items()

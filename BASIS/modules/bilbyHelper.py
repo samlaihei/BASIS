@@ -114,11 +114,13 @@ class BilbyHelper:
         self.result = None
 
     def configure_priors(self):
-        """Rebuild uniform/fixed priors and ordering after model configuration."""
+        """Rebuild Gaussian, uniform and fixed priors and ordering after model configuration."""
         priors = {}
         for key in self.model.params:
             if self.model.param_fixed[key]:
                 prior = bilby.core.prior.DeltaFunction(name=key, peak=self.model.params[key])
+            elif key in self.model.normal_params:
+                prior = bilby.core.prior.Gaussian(name=key, mu=0., sigma=1.)
             else:
                 limits = self.model.param_limits[key]
                 prior = bilby.core.prior.Uniform(
@@ -159,6 +161,8 @@ class BilbyHelper:
         ordering_file = outdir / 'component_ordering.json'
         spec = dict(groups=self.ordered_groups,
                     priors={key: repr(prior) for key, prior in options['priors'].items()})
+        if self.model.normal_params:
+            spec['fov'] = self.model.fov
         saved = json.loads(ordering_file.read_text()) if ordering_file.exists() else None
         existing = any((outdir / f'{label}{suffix}').exists()
                        for suffix in ('_resume.pickle', '_native_dynesty.save')) or any(

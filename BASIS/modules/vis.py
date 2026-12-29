@@ -1,5 +1,3 @@
-from math import factorial
-
 import torch
 
 
@@ -354,6 +352,7 @@ def stretched_uv(uv, stretchx, stretchy):
     u, v = _split_uv(uv)
     return u * _to_like(stretchx, u), v * _to_like(stretchy, v)
 
+
 def fourier_transform(ttype):
     """Resolve a sampling method. Analytical sampling needs no raster transform."""
     method = ttype.lower()
@@ -428,8 +427,8 @@ def DFT(data, uv, xfov=225, yfov=225):
     data_t, uv_t, out_shape, dx, dy = _fourier_inputs(data, uv, xfov, yfov)
     ny, nx = data_t.shape[-2:]
     real_dtype = data_t.dtype
-    angx = (torch.arange(nx, device=data_t.device, dtype=real_dtype) - nx // 2) * dx + (dx / 2)
-    angy = (torch.arange(ny, device=data_t.device, dtype=real_dtype) - ny // 2) * dy + (dy / 2)
+    angx = (torch.arange(nx, device=data_t.device, dtype=real_dtype) - (nx - 1) / 2) * dx
+    angy = (torch.arange(ny, device=data_t.device, dtype=real_dtype) - (ny - 1) / 2) * dy
     lvect = torch.sin(angx)
     mvect = torch.sin(angy)
     l, m = torch.meshgrid(lvect, mvect, indexing="xy")
@@ -465,7 +464,7 @@ def FFT(data, uv, xfov=225, yfov=225):
     """Approximate DFT at arbitrary UV coordinates with a zero-padded 2D FFT.
 
     Images are in Jy per pixel. Sampling uses the small-angle approximation
-    sin(theta) = theta and the same half-pixel origin and sign as DFT.
+    sin(theta) = theta and the same pixel centres and sign as DFT.
     """
     images, rows, out_shape, dx, dy = _fourier_inputs(data, uv, xfov, yfov)
     ny, nx = images.shape[-2:]
@@ -483,83 +482,22 @@ def FFT(data, uv, xfov=225, yfov=225):
         iy, wy = _fft_stencil(v * height, height)
         patch = spectrum[:, iy[:, :, None], ix[:, None, :]]
         values = ((patch * wx[:, None, :]).sum(-1) * wy).sum(-1)
-        blocks.append(values * torch.exp(-1j * torch.pi * (u + v)))
+        # Only even axes have the origin between the two central pixels.
+        shift = (u if nx % 2 == 0 else 0.) + (v if ny % 2 == 0 else 0.)
+        if nx % 2 == 0 or ny % 2 == 0:
+            values = values * torch.exp(-1j * torch.pi * shift)
+        blocks.append(values)
     return torch.cat(blocks, dim=-1).reshape(out_shape)
 
 
-def _bicubic_coefficients():
-    """Even Taylor coefficients of the Fourier transform of Keys' cubic."""
-    pieces = ((0, 1, (1, 0, -2.25, 1.25)), (1, 2, (3, -6, 3.75, -0.75)))
-    for k in range(16):
-        moment = sum(c * (hi**(n + 2*k + 1) - lo**(n + 2*k + 1)) / (n + 2*k + 1)
-                     for lo, hi, coeffs in pieces for n, c in enumerate(coeffs))
-        yield 2 * (-1)**k * moment / factorial(2*k)
-
-
-_BICUBIC_COEFFICIENTS = tuple(_bicubic_coefficients())
-
-
-def _interpolation_kernel_ft(frequency, mode):
-    """Fourier transform of PyTorch's unit-spaced interpolation kernels.
-
-    Bicubic uses Keys' kernel with a=-0.75, rather than a cubic B-spline.
-    Polynomial moments give a stable Taylor expansion near zero; integration
-    by parts evaluates the same piecewise cubic exactly at higher frequencies.
-    """
-    if torch.is_tensor(mode):
-        # Numerical interpolation order can differ between vmap parameter rows.
-        nearest = torch.sinc(frequency)
-        linear = nearest.square()
-        cubic = _interpolation_kernel_ft(frequency, 'bicubic')
-        return torch.where(mode <= 0.5, nearest, torch.where(mode <= 1.5, linear, cubic))
-    if mode == 'nearest':
-        return torch.sinc(frequency)
-    if mode == 'bilinear':
-        return torch.sinc(frequency).square()
-    if mode != 'bicubic':
-        raise ValueError("Unsupported interpolation mode: " + str(mode))
-
-    w = 2 * torch.pi * frequency
-    small = w.abs() < 2
-    # Horner evaluation avoids recomputing the polynomial moments per track.
-    z = torch.where(small, w, 0.).square()
-    series = _BICUBIC_COEFFICIENTS[-1]
-    for coefficient in reversed(_BICUBIC_COEFFICIENTS[:-1]):
-        series = series * z + coefficient
-
-    # Combine the two cubic pieces analytically away from the origin.
-    wh = torch.where(small, 2., w)
-    exact = (3 * wh * torch.sin(2 * wh) + 15 - 24 * torch.cos(wh)
-             + 9 * torch.cos(2 * wh)) / wh.square().square()
-    return torch.where(small, series, exact)
-
-
-def pixelgrid(uv, pixels, flux, spacing, centers, mode='bicubic', sigma=0, validate_flux=True):
-    """Continuous interpolated-grid visibilities (angles in radians).
-
-    ``pixels`` is indexed [y, x]; ``centers`` gives the shared x/y control
-    point coordinates. Kernels extend beyond the outer control points, with
-    zero-valued padding. Gaussian convolution is evaluated on the full sky.
-    Bicubic negative lobes are retained: clipping the raster is nonlinear and
-    is intentionally available only through the model's explicit DFT path.
-    """
-    pixels = torch.as_tensor(pixels)
+def raster(uv, weights, flux, spacing, centers, degree, offset):
+    """Analytical visibility of unit-integral tensor-product B-splines (radians)."""
     u, v = _split_uv(uv)
-    dtype = torch.promote_types(pixels.dtype, u.dtype)
-    if not dtype.is_floating_point:
-        dtype = torch.get_default_dtype()
-    u, v = u.to(device=pixels.device, dtype=dtype), v.to(device=pixels.device, dtype=dtype)
-    u, v = torch.broadcast_tensors(u, v)
-    pixels = pixels.to(dtype=dtype)
-    centers = torch.as_tensor(centers, dtype=dtype, device=pixels.device)
-    spacing = _to_like(spacing, u)
-    total = pixels.sum()
-    if validate_flux and bool(total <= 0):
-        raise ValueError("Pixelgrid has non-positive total flux.")
-    px = torch.exp(-2j * torch.pi * u[..., None] * centers)
-    py = torch.exp(-2j * torch.pi * v[..., None] * centers)
-    weighted = ((py @ pixels.to(px.dtype)) * px).sum(-1)
-    kernel = _interpolation_kernel_ft(u * spacing, mode) * _interpolation_kernel_ft(v * spacing, mode)
-    sigma = _to_like(sigma, u)
-    blur = torch.exp(-2 * torch.pi**2 * sigma.square() * (u.square() + v.square()))
-    return _to_like(flux, u) * weighted / total * kernel * blur
+    dtype = torch.promote_types(weights.dtype, u.dtype)
+    u, v = (axis.to(device=weights.device, dtype=dtype) for axis in (u, v))
+    centers = centers.to(dtype=dtype)
+    px = torch.exp(-2j * torch.pi * u[..., None] * (centers + offset[0]))
+    py = torch.exp(-2j * torch.pi * v[..., None] * (centers + offset[1]))
+    weighted = ((py @ weights.to(px.dtype)) * px).sum(-1)
+    envelope = (torch.sinc(u * spacing) * torch.sinc(v * spacing)) ** (degree + 1)
+    return flux * weighted * envelope
